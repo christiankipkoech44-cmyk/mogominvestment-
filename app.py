@@ -50,17 +50,32 @@ class User(db.Model):
         return check_password_hash(self.password_hash, password)
 
 
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(80), unique=True, nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), default="employee", nullable=False)
+    active = db.Column(db.Boolean, default=True, nullable=False)
+
+    def set_password(self, password):
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password):
+        return check_password_hash(self.password_hash, password)
+
+
 class Customer(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(160), nullable=False)
+
+    # Python uses name; PostgreSQL stores it as full_name.
+    name = db.Column("full_name", db.String(160), nullable=False)
+
     phone = db.Column(db.String(30), nullable=False, index=True)
     national_id = db.Column(db.String(50), index=True)
     address = db.Column(db.String(255))
-    notes = db.Column(db.Text)
-    sms_consent = db.Column(db.Boolean, default=True, nullable=False)
-    welcome_sms_sent = db.Column(db.Boolean, default=False, nullable=False)
-    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    occupation = db.Column(db.String(160))
+    created_at = db.Column(db.DateTime)
+
     loans = db.relationship("Loan", backref="customer", lazy=True)
 
 
