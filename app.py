@@ -155,3 +155,462 @@ class Document(db.Model):
 @app.route("/health")
 def health():
     return {"status": "ok"}, 200
+
+
+# ============================================================
+# AUTHENTICATION AND DASHBOARD
+# ============================================================
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("logged_in"):
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+    return wrapped
+
+
+@app.route("/")
+def home():
+    if session.get("logged_in"):
+        return redirect(url_for("dashboard"))
+    return redirect(url_for("login"))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        admin_username = os.environ.get("ADMIN_USERNAME", "Christian")
+        admin_password = os.environ.get("ADMIN_PASSWORD", "")
+
+        # Administrator login
+        if username == admin_username and admin_password and password == admin_password:
+            session.clear()
+            session["logged_in"] = True
+            session["username"] = username
+            session["role"] = "admin"
+            return redirect(url_for("dashboard"))
+
+        # Employee login
+        employee = User.query.filter_by(
+            username=username,
+            active=True
+        ).first()
+
+        if employee and employee.check_password(password):
+            session.clear()
+            session["logged_in"] = True
+            session["username"] = employee.username
+            session["user_id"] = employee.id
+            session["role"] = employee.role
+            return redirect(url_for("dashboard"))
+
+        flash("Incorrect username or password.")
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>MOGOM INVESTMENT Login</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body {
+                margin:0;
+                font-family:Arial;
+                background:#f1f5f2;
+                min-height:100vh;
+                display:flex;
+                justify-content:center;
+                align-items:center;
+            }
+            .box {
+                background:white;
+                width:85%;
+                max-width:380px;
+                padding:28px;
+                border-radius:12px;
+                box-shadow:0 4px 20px #0002;
+            }
+            h2 {color:#075b35;text-align:center;}
+            .tagline {
+                text-align:center;
+                color:#b18a35;
+                font-style:italic;
+            }
+            input {
+                width:100%;
+                box-sizing:border-box;
+                padding:13px;
+                margin:10px 0;
+                border:1px solid #ccc;
+                border-radius:6px;
+            }
+            button {
+                width:100%;
+                padding:13px;
+                background:#075b35;
+                color:white;
+                border:0;
+                border-radius:6px;
+            }
+            .message {color:#b00020;text-align:center;}
+        </style>
+    </head>
+    <body>
+        <div class="box">
+            <h2>MOGOM INVESTMENT</h2>
+            <p class="tagline">Your Financial Partner</p>
+            <h3 style="text-align:center">Login</h3>
+
+            {% with messages = get_flashed_messages() %}
+                {% for message in messages %}
+                    <p class="message">{{ message }}</p>
+                {% endfor %}
+            {% endwith %}
+
+            <form method="POST">
+                <input name="username" placeholder="Username" required>
+                <input name="password" type="password"
+                       placeholder="Password" required>
+                <button type="submit">Login</button>
+            </form>
+        </div>
+    </body>
+    </html>
+    """)
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    customer_count = Customer.query.count()
+    prospect_count = Prospect.query.count()
+    loan_count = Loan.query.count()
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>MOGOM Dashboard</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body {margin:0;font-family:Arial;background:#f1f5f2;}
+            header {background:#075b35;color:white;padding:20px;}
+            nav {background:#064629;padding:14px;}
+            nav a {color:white;text-decoration:none;margin:8px;}
+            main {padding:20px;}
+            .card {
+                background:white;padding:20px;margin:12px 0;
+                border-radius:9px;
+            }
+            .number {font-size:25px;color:#075b35;font-weight:bold;}
+        </style>
+    </head>
+    <body>
+        <header>
+            <h2>MOGOM INVESTMENT</h2>
+            <i style="color:#e5c36c">Your Financial Partner</i>
+            <p>Loan Management System</p>
+        </header>
+
+        <nav>
+            <a href="/dashboard">Dashboard</a>
+            <a href="/customers">Customers</a>
+            <a href="/customers/new">Add Customer</a>
+            <a href="/prospects">Prospects</a>
+            <a href="/loans">Loans</a>
+            <a href="/logout">Logout</a>
+        </nav>
+
+        <main>
+            <div class="card">
+                <h3>Welcome, {{ username }}</h3>
+                <p>Responsible lending. Reliable service. Clear records.</p>
+            </div>
+
+            <div class="card">
+                <h3>Registered Customers</h3>
+                <div class="number">{{ customer_count }}</div>
+            </div>
+
+            <div class="card">
+                <h3>Prospects</h3>
+                <div class="number">{{ prospect_count }}</div>
+            </div>
+
+            <div class="card">
+                <h3>Loan Applications</h3>
+                <div class="number">{{ loan_count }}</div>
+            </div>
+        </main>
+    </body>
+    </html>
+    """,
+    username=session.get("username", "Christian"),
+    customer_count=customer_count,
+    prospect_count=prospect_count,
+    loan_count=loan_count)
+
+
+# ============================================================
+# CUSTOMER MANAGEMENT
+# ============================================================
+
+@app.route("/customers")
+@login_required
+def customers():
+    search = request.args.get("search", "").strip()
+
+    query = Customer.query
+
+    if search:
+        query = query.filter(
+            db.or_(
+                Customer.name.ilike(f"%{search}%"),
+                Customer.phone.ilike(f"%{search}%"),
+                Customer.national_id.ilike(f"%{search}%")
+            )
+        )
+
+    customer_list = query.order_by(Customer.created_at.desc()).all()
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>MOGOM - Customers</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body { font-family:Arial; background:#f1f5f2; margin:0; }
+            header { background:#075b35; color:white; padding:20px; }
+            main { padding:18px; }
+            .card { background:white; padding:18px; border-radius:9px;
+                    margin-bottom:15px; }
+            input { padding:12px; width:100%; box-sizing:border-box;
+                    margin:8px 0; border:1px solid #ccc; border-radius:5px; }
+            button,.btn { background:#075b35; color:white; padding:11px 16px;
+                          border:0; border-radius:5px; text-decoration:none; }
+            .customer { background:white; padding:15px; margin:10px 0;
+                        border-radius:7px; }
+            a { color:#075b35; }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h2>MOGOM INVESTMENT</h2>
+            <p>Customer Management</p>
+        </header>
+        <main>
+            <div class="card">
+                <a href="/dashboard">Dashboard</a> |
+                <a href="/customers/new">Add Customer</a>
+            </div>
+
+            <div class="card">
+                <form method="GET">
+                    <input name="search" value="{{ search }}"
+                           placeholder="Search name, phone or ID">
+                    <button type="submit">Search</button>
+                </form>
+            </div>
+
+            <h3>Registered Customers ({{ customer_list|length }})</h3>
+
+            {% for customer in customer_list %}
+            <div class="customer">
+                <strong>{{ customer.name }}</strong><br>
+                Phone: {{ customer.phone }}<br>
+                National ID: {{ customer.national_id or "Not provided" }}<br>
+                <a href="/customers/{{ customer.id }}">View Details</a>
+            </div>
+            {% else %}
+            <div class="card">No customers found.</div>
+            {% endfor %}
+        </main>
+    </body>
+    </html>
+    """, customer_list=customer_list, search=search)
+
+
+@app.route("/customers/new", methods=["GET", "POST"])
+@login_required
+def add_customer():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        phone = request.form.get("phone", "").strip()
+        national_id = request.form.get("national_id", "").strip()
+        address = request.form.get("address", "").strip()
+        notes = request.form.get("notes", "").strip()
+        sms_consent = request.form.get("sms_consent") == "yes"
+
+        if not name or not phone:
+            flash("Customer name and phone number are required.")
+            return redirect(url_for("add_customer"))
+
+        existing = Customer.query.filter(
+            db.or_(
+                Customer.phone == phone,
+                db.and_(
+                    Customer.national_id == national_id,
+                    national_id != ""
+                )
+            )
+        ).first()
+
+        if existing:
+            flash("This customer already exists in the system.")
+            return redirect(url_for("customers"))
+
+        customer = Customer(
+            name=name,
+            phone=phone,
+            national_id=national_id or None,
+            address=address,
+            notes=notes,
+            sms_consent=sms_consent,
+            created_by=None
+        )
+
+        db.session.add(customer)
+        db.session.commit()
+
+        db.session.add(AuditLog(
+            username=session.get("username"),
+            action=f"Registered customer: {name}"
+        ))
+        db.session.commit()
+
+        flash("Customer registered successfully.")
+        return redirect(url_for("customers"))
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Add Customer - MOGOM</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body { font-family:Arial; background:#f1f5f2; margin:0; }
+            header { background:#075b35; color:white; padding:20px; }
+            main { padding:20px; max-width:600px; margin:auto; }
+            .card { background:white; padding:20px; border-radius:10px; }
+            input,textarea { width:100%; padding:12px; margin:8px 0 15px;
+                             box-sizing:border-box; border:1px solid #ccc;
+                             border-radius:5px; }
+            button { width:100%; background:#075b35; color:white; padding:13px;
+                     border:0; border-radius:5px; font-size:16px; }
+            label { font-weight:bold; }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h2>MOGOM INVESTMENT</h2>
+            <p>New Customer Registration</p>
+        </header>
+        <main>
+            <p><a href="/customers">Back to Customers</a></p>
+            <div class="card">
+                {% with messages = get_flashed_messages() %}
+                    {% for message in messages %}
+                        <p>{{ message }}</p>
+                    {% endfor %}
+                {% endwith %}
+
+                <form method="POST">
+                    <label>Full Name *</label>
+                    <input name="name" required>
+
+                    <label>Phone Number *</label>
+                    <input name="phone" placeholder="07XXXXXXXX or 01XXXXXXXX"
+                           required>
+
+                    <label>National ID</label>
+                    <input name="national_id">
+
+                    <label>Business / Market Location</label>
+                    <input name="address">
+
+                    <label>Additional Notes</label>
+                    <textarea name="notes" rows="3"></textarea>
+
+                    <label>
+                        <input type="checkbox" name="sms_consent" value="yes"
+                               checked style="width:auto">
+                        Customer agrees to receive SMS messages
+                    </label>
+
+                    <br><br>
+                    <button type="submit">Register Customer</button>
+                </form>
+            </div>
+        </main>
+    </body>
+    </html>
+    """)
+
+
+@app.route("/customers/<int:customer_id>")
+@login_required
+def customer_details(customer_id):
+    customer = Customer.query.get_or_404(customer_id)
+    loans = Loan.query.filter_by(customer_id=customer.id).all()
+
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Customer Details - MOGOM</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body { font-family:Arial; background:#f1f5f2; margin:0; }
+            header { background:#075b35; color:white; padding:20px; }
+            main { padding:20px; }
+            .card { background:white; padding:20px; border-radius:9px;
+                    margin-bottom:15px; }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h2>MOGOM INVESTMENT</h2>
+            <p>Customer Profile</p>
+        </header>
+        <main>
+            <p><a href="/customers">Back to Customers</a></p>
+            <div class="card">
+                <h2>{{ customer.name }}</h2>
+                <p><strong>Phone:</strong> {{ customer.phone }}</p>
+                <p><strong>National ID:</strong>
+                   {{ customer.national_id or "Not provided" }}</p>
+                <p><strong>Location:</strong>
+                   {{ customer.address or "Not provided" }}</p>
+                <p><strong>Notes:</strong>
+                   {{ customer.notes or "None" }}</p>
+                <p><strong>Registered:</strong>
+                   {{ customer.created_at.strftime("%d-%m-%Y") }}</p>
+            </div>
+
+            <div class="card">
+                <h3>Customer Loans</h3>
+                {% for loan in loans %}
+                    <p>Loan #{{ loan.id }} -
+                       {{ loan.loan_type }} -
+                       KES {{ loan.principal }} -
+                       {{ loan.status }}</p>
+                {% else %}
+                    <p>No loans recorded.</p>
+                {% endfor %}
+            </div>
+        </main>
+    </body>
+    </html>
+    """, customer=customer, loans=loans)
+
