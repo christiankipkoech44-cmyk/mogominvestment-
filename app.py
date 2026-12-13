@@ -152,3 +152,6 @@ class Document(db.Model):
     uploaded_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+@app.route("/health")
+def health():
+    return {"status": "ok"}, 200
