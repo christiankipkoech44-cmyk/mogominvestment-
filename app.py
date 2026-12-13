@@ -151,6 +151,8 @@ class Document(db.Model):
     stored_name = db.Column(db.String(255), nullable=False)
     uploaded_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+with app.app_context():
+    db.create_all()
 
 @app.route("/health")
 def health():
