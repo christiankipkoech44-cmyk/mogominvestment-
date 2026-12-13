@@ -374,9 +374,7 @@ def dashboard():
     """,
     username=session.get("username", "Christian"),
     customer_count=customer_count,
-    prospect_count=prospect_count,
-    loan_count=loan_count)
-
+    
 
 # ============================================================
 # CUSTOMER MANAGEMENT
@@ -466,8 +464,7 @@ def add_customer():
         phone = request.form.get("phone", "").strip()
         national_id = request.form.get("national_id", "").strip()
         address = request.form.get("address", "").strip()
-        notes = request.form.get("notes", "").strip()
-        sms_consent = request.form.get("sms_consent") == "yes"
+        occupation = request.form.get("occupation", "").strip()
 
         if not name or not phone:
             flash("Customer name and phone number are required.")
@@ -492,9 +489,8 @@ def add_customer():
             phone=phone,
             national_id=national_id or None,
             address=address,
-            notes=notes,
-            sms_consent=sms_consent,
-            created_by=None
+            occupation=occupation,
+            created_at=datetime.utcnow()
         )
 
         db.session.add(customer)
@@ -520,9 +516,9 @@ def add_customer():
             header { background:#075b35; color:white; padding:20px; }
             main { padding:20px; max-width:600px; margin:auto; }
             .card { background:white; padding:20px; border-radius:10px; }
-            input,textarea { width:100%; padding:12px; margin:8px 0 15px;
-                             box-sizing:border-box; border:1px solid #ccc;
-                             border-radius:5px; }
+            input { width:100%; padding:12px; margin:8px 0 15px;
+                    box-sizing:border-box; border:1px solid #ccc;
+                    border-radius:5px; }
             button { width:100%; background:#075b35; color:white; padding:13px;
                      border:0; border-radius:5px; font-size:16px; }
             label { font-weight:bold; }
@@ -556,14 +552,8 @@ def add_customer():
                     <label>Business / Market Location</label>
                     <input name="address">
 
-                    <label>Additional Notes</label>
-                    <textarea name="notes" rows="3"></textarea>
-
-                    <label>
-                        <input type="checkbox" name="sms_consent" value="yes"
-                               checked style="width:auto">
-                        Customer agrees to receive SMS messages
-                    </label>
+                    <label>Occupation / Business Type</label>
+                    <input name="occupation">
 
                     <br><br>
                     <button type="submit">Register Customer</button>
@@ -609,10 +599,10 @@ def customer_details(customer_id):
                    {{ customer.national_id or "Not provided" }}</p>
                 <p><strong>Location:</strong>
                    {{ customer.address or "Not provided" }}</p>
-                <p><strong>Notes:</strong>
-                   {{ customer.notes or "None" }}</p>
+                <p><strong>Occupation:</strong>
+                   {{ customer.occupation or "Not provided" }}</p>
                 <p><strong>Registered:</strong>
-                   {{ customer.created_at.strftime("%d-%m-%Y") }}</p>
+                   {{ customer.created_at.strftime("%d-%m-%Y") if customer.created_at else "Not available" }}</p>
             </div>
 
             <div class="card">
@@ -630,4 +620,5 @@ def customer_details(customer_id):
     </body>
     </html>
     """, customer=customer, loans=loans)
+
 
