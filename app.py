@@ -372,8 +372,11 @@ def dashboard():
     </body>
     </html>
     """,
-    username=session.get("username", "Christian"),
+        username=session.get("username", "Christian"),
     customer_count=customer_count,
+    prospect_count=prospect_count,
+    loan_count=loan_count
+    )
     
 
 # ============================================================
