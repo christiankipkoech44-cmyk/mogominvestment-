@@ -613,3 +613,294 @@ def customer_details(customer_id):
     """, customer=customer, loans=loans)
 
 
+
+
+# ============================================================
+# PROSPECT MANAGEMENT
+# ============================================================
+
+@app.route("/prospects")
+@login_required
+def prospects():
+    search = request.args.get("search", "").strip()
+
+    query = Prospect.query
+
+    if search:
+        query = query.filter(
+            db.or_(
+                Prospect.name.ilike(f"%{search}%"),
+                Prospect.phone.ilike(f"%{search}%"),
+                Prospect.interest.ilike(f"%{search}%")
+            )
+        )
+
+    prospect_list = query.order_by(
+        Prospect.created_at.desc()
+    ).all()
+
+    return render_template_string("""
+    <html>
+    <head>
+        <title>MOGOM - Prospects</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body {font-family:Arial;background:#f1f5f2;margin:0}
+            header {background:#075b35;color:white;padding:18px}
+            main {padding:15px}
+            .card {background:white;padding:16px;
+                   border-radius:9px;margin-bottom:12px}
+            input {width:100%;padding:12px;box-sizing:border-box;
+                   margin:8px 0;border:1px solid #ccc}
+            button,.btn {background:#075b35;color:white;
+                         padding:11px;border:0;border-radius:5px;
+                         text-decoration:none}
+            a {color:#075b35}
+        </style>
+    </head>
+    <body>
+        <header>
+            <h2>MOGOM INVESTMENT</h2>
+            <p>Prospect Management</p>
+        </header>
+        <main>
+            <p><a href="/dashboard">Dashboard</a></p>
+            <a class="btn" href="/prospects/new">Add Prospect</a>
+
+            <div class="card">
+                <form method="GET">
+                    <input name="search" value="{{ search }}"
+                    placeholder="Search prospect name or phone">
+                    <button>Search</button>
+                </form>
+            </div>
+
+            <h3>Prospects ({{ prospect_list|length }})</h3>
+
+            {% for p in prospect_list %}
+            <div class="card">
+                <strong>{{ p.name }}</strong><br>
+                Phone: {{ p.phone }}<br>
+                Business: {{ p.interest or "Not provided" }}<br>
+                Status: {{ p.status }}<br>
+                Follow-up: {{ p.follow_up_date or "Not set" }}<br>
+                <a href="/prospects/{{ p.id }}">View Details</a>
+            </div>
+            {% else %}
+            <div class="card">No prospects found.</div>
+            {% endfor %}
+        </main>
+    </body>
+    </html>
+    """, prospect_list=prospect_list, search=search)
+
+
+@app.route("/prospects/new", methods=["GET", "POST"])
+@login_required
+def add_prospect():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        phone = request.form.get("phone", "").strip()
+        interest = request.form.get("interest", "").strip()
+        notes = request.form.get("notes", "").strip()
+
+        if not name or not phone:
+            flash("Name and phone are required.")
+            return redirect(url_for("add_prospect"))
+
+        existing_customer = Customer.query.filter_by(
+            phone=phone
+        ).first()
+
+        existing_prospect = Prospect.query.filter_by(
+            phone=phone
+        ).first()
+
+        if existing_customer or existing_prospect:
+            flash("This phone number already exists.")
+            return redirect(url_for("prospects"))
+
+        prospect = Prospect(
+            name=name,
+            phone=phone,
+            interest=interest,
+            notes=notes,
+            status="New",
+            created_by=session.get("user_id"),
+            assigned_to=session.get("user_id")
+        )
+
+        db.session.add(prospect)
+        db.session.commit()
+
+        flash("Prospect registered successfully.")
+        return redirect(url_for("prospects"))
+
+    return render_template_string("""
+    <html>
+    <head>
+        <title>Add Prospect</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body {font-family:Arial;background:#f1f5f2;padding:15px}
+            .card {background:white;padding:20px;border-radius:9px;
+                   max-width:500px;margin:auto}
+            input,textarea {width:100%;padding:12px;
+                   margin:8px 0;box-sizing:border-box}
+            button {width:100%;padding:13px;background:#075b35;
+                    color:white;border:0;border-radius:5px}
+        </style>
+    </head>
+    <body>
+        <div class="card">
+            <h2 style="color:#075b35">Add New Prospect</h2>
+            <p><a href="/prospects">Back to Prospects</a></p>
+            <form method="POST">
+                <label>Full Name *</label>
+                <input name="name" required>
+
+                <label>Phone Number *</label>
+                <input name="phone" placeholder="07XXXXXXXX" required>
+
+                <label>Business Type</label>
+                <input name="interest">
+
+                <label>Location / Market</label>
+                <input name="location">
+
+                <label>Feedback / Notes</label>
+                <textarea name="notes"></textarea>
+
+                <button type="submit">Save Prospect</button>
+            </form>
+        </div>
+    </body>
+    </html>
+    """)
+
+
+@app.route("/prospects/<int:prospect_id>", methods=["GET", "POST"])
+@login_required
+def prospect_details(prospect_id):
+    prospect = Prospect.query.get_or_404(prospect_id)
+
+    if request.method == "POST":
+        action = request.form.get("action")
+
+        if action == "update":
+            prospect.status = request.form.get("status")
+            follow_up = request.form.get("follow_up_date")
+
+            prospect.follow_up_date = (
+                date.fromisoformat(follow_up) if follow_up else None
+            )
+
+            prospect.notes = request.form.get("notes", "").strip()
+
+            db.session.commit()
+            flash("Prospect updated successfully.")
+
+        elif action == "convert":
+            if prospect.converted_customer_id:
+                flash("This prospect has already been converted.")
+                return redirect(url_for(
+                    "prospect_details", prospect_id=prospect.id
+                ))
+
+            existing = Customer.query.filter_by(
+                phone=prospect.phone
+            ).first()
+
+            if existing:
+                prospect.status = "Converted"
+                prospect.converted_customer_id = existing.id
+                db.session.commit()
+                flash("Existing customer linked successfully.")
+            else:
+                customer = Customer(
+                    name=prospect.name,
+                    phone=prospect.phone,
+                    occupation=prospect.interest,
+                    created_at=datetime.utcnow()
+                )
+
+                db.session.add(customer)
+                db.session.flush()
+
+                prospect.status = "Converted"
+                prospect.converted_customer_id = customer.id
+
+                db.session.commit()
+                flash("Prospect converted into customer.")
+
+        return redirect(url_for(
+            "prospect_details", prospect_id=prospect.id
+        ))
+
+    return render_template_string("""
+    <html>
+    <head>
+        <title>Prospect Details</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+            body {font-family:Arial;background:#f1f5f2;padding:15px}
+            .card {background:white;padding:18px;border-radius:9px}
+            input,select,textarea {width:100%;padding:11px;
+                                  margin:8px 0;box-sizing:border-box}
+            button {background:#075b35;color:white;padding:12px;
+                    border:0;border-radius:5px;width:100%;margin-top:10px}
+        </style>
+    </head>
+    <body>
+        <p><a href="/prospects">Back to Prospects</a></p>
+        <div class="card">
+            <h2>{{ prospect.name }}</h2>
+            <p>Phone: {{ prospect.phone }}</p>
+            <p>Business: {{ prospect.interest or "Not provided" }}</p>
+            <p>Status: {{ prospect.status }}</p>
+
+            <h3>Update Prospect</h3>
+            <form method="POST">
+                <input type="hidden" name="action" value="update">
+
+                <label>Status</label>
+                <select name="status">
+                    {% for s in ["New","Contacted","Interested",
+                    "Not Interested","Converted"] %}
+                    <option value="{{ s }}"
+                    {% if prospect.status == s %}selected{% endif %}>
+                        {{ s }}
+                    </option>
+                    {% endfor %}
+                </select>
+
+                <label>Follow-up Date</label>
+                <input type="date" name="follow_up_date"
+                value="{{ prospect.follow_up_date or '' }}">
+
+                <label>Feedback / Notes</label>
+                <textarea name="notes">{{ prospect.notes or "" }}</textarea>
+
+                <button type="submit">Update Prospect</button>
+            </form>
+
+            {% if prospect.status != "Converted" %}
+            <hr>
+            <form method="POST"
+            onsubmit="return confirm('Convert this prospect into a customer?')">
+                <input type="hidden" name="action" value="convert">
+                <button type="submit">Convert to Customer</button>
+            </form>
+            {% else %}
+            <p>Customer conversion completed.</p>
+            <a href="/customers/{{ prospect.converted_customer_id }}">
+                View Customer Profile
+            </a>
+            {% endif %}
+        </div>
+    </body>
+    </html>
+    """, prospect=prospect)
+
+
+
