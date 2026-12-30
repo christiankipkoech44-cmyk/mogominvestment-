@@ -944,4 +944,3 @@ def prospect_details(prospect_id):
     """, prospect=prospect)
 
 
-
