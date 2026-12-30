@@ -154,8 +154,49 @@ class Document(db.Model):
     stored_name = db.Column(db.String(255), nullable=False)
     uploaded_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
 with app.app_context():
     db.create_all()
+
+    db.session.execute(text("""
+        ALTER TABLE prospect
+        ADD COLUMN IF NOT EXISTS name VARCHAR(160)
+    """))
+
+    db.session.execute(text("""
+        ALTER TABLE prospect
+        ADD COLUMN IF NOT EXISTS follow_up_date DATE
+    """))
+
+    db.session.execute(text("""
+        ALTER TABLE prospect
+        ADD COLUMN IF NOT EXISTS assigned_to INTEGER
+    """))
+
+    db.session.execute(text("""
+        ALTER TABLE prospect
+        ADD COLUMN IF NOT EXISTS welcome_sms_sent BOOLEAN DEFAULT FALSE
+    """))
+
+    db.session.execute(text("""
+        ALTER TABLE prospect
+        ADD COLUMN IF NOT EXISTS created_by INTEGER
+    """))
+
+    db.session.execute(text("""
+        UPDATE prospect
+        SET name = full_name
+        WHERE name IS NULL
+    """))
+
+    db.session.execute(text("""
+        UPDATE prospect
+        SET follow_up_date = next_followup
+        WHERE follow_up_date IS NULL
+    """))
+
+    db.session.commit()
+
 
 @app.route("/health")
 def health():
