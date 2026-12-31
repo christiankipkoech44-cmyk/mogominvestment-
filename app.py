@@ -235,20 +235,19 @@ button,.btn{background:var(--g);color:white;border:0;padding:10px 15px;border-ra
 table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;padding:10px;border-bottom:1px solid #e5ebe7}
 h2{color:var(--g)}.gold{color:var(--gold)}.right{float:right}
 </style></head><body>
-<header>
-<div style="display:flex;align-items:center;gap:12px">
-<img src="{{url_for('static', filename='mogom-logo.png')}}" alt="MOGOM Logo"
-style="width:65px;height:65px;object-fit:contain;background:white;border-radius:8px;padding:4px">
-<div>
-<b>MOGOM INVESTMENT</b>
-<small><i>Your Financial Partner</i></small>
-</div>
-</div>
-<div>
-<b>Loan Management System</b>
-<small>Responsible lending. Reliable service. Clear records.</small>
-</div>
+
+<header style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px">
+
+    <img src="{{url_for('static', filename='mogom-logo.png')}}"
+         alt="MOGOM Logo"
+         style="width:65px;height:65px;object-fit:contain;background:white;border-radius:8px;padding:4px">
+
+    <b style="font-size:25px">MOGOM INVESTMENT</b>
+
+    <small><i>Your Financial Partner</i></small>
+
 </header>
+
 {% if session.get('logged_in') %}<nav>
 <a href="{{url_for('dashboard')}}">Dashboard</a><a href="{{url_for('customers')}}">Customers</a>
 <a href="{{url_for('prospects')}}">Prospects</a><a href="{{url_for('loans')}}">Loans</a>
