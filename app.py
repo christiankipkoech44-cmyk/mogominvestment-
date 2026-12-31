@@ -1,85 +1,68 @@
 import os
-import uuid
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
-import requests
-from flask import (
-    Flask, request, redirect, url_for, session, flash,
-    render_template_string, abort, send_from_directory
-)
+from flask import Flask, request, redirect, url_for, session, flash, render_template_string, abort
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import text
-from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.utils import secure_filename
-
-# ------------------------------------------------------------
-# MOGOM INVESTMENT - single-file Flask loan management system
-# ------------------------------------------------------------
+from sqlalchemy import inspect, text
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-secret-key")
-
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-before-launch")
 db_url = os.environ.get("DATABASE_URL", "sqlite:///mogom.db")
 if db_url.startswith("postgres://"):
     db_url = db_url.replace("postgres://", "postgresql://", 1)
-
-app.config["SQLALCHEMY_DATABASE_URI"] = db_url
-app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
-app.config["UPLOAD_FOLDER"] = os.environ.get("UPLOAD_FOLDER", "uploads")
-os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
-
+app.config.update(
+    SQLALCHEMY_DATABASE_URI=db_url,
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+)
 db = SQLAlchemy(app)
 
-# ----------------------------- Models -----------------------------
+# ----------------------------- DATABASE MODELS -----------------------------
 
 class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
-    role = db.Column(db.String(20), default="employee", nullable=False)
-    active = db.Column(db.Boolean, default=True, nullable=False)
+    role = db.Column(db.String(40), nullable=False, default="agent")
+    active = db.Column(db.Boolean, nullable=False, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
-
-
+        return bool(self.password_hash) and check_password_hash(self.password_hash, password)
 
 
 class Customer(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-
-    # Python uses name; PostgreSQL stores it as full_name.
     name = db.Column("full_name", db.String(160), nullable=False)
-
-    phone = db.Column(db.String(30), nullable=False, index=True)
-    national_id = db.Column(db.String(50), index=True)
+    phone = db.Column(db.String(30), unique=True, nullable=False, index=True)
+    alternate_phone = db.Column(db.String(30))
+    national_id = db.Column(db.String(40))
+    location = db.Column(db.String(160))
+    business_type = db.Column(db.String(120))
     address = db.Column(db.String(255))
-    occupation = db.Column(db.String(160))
-    created_at = db.Column(db.DateTime)
-
-    loans = db.relationship("Loan", backref="customer", lazy=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class Prospect(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(160), nullable=False)
+    name = db.Column("full_name", db.String(160), nullable=False)
     phone = db.Column(db.String(30), nullable=False, index=True)
-    interest = db.Column(db.String(100))
+    interest = db.Column(db.String(120))
+    location = db.Column(db.String(160))
     notes = db.Column(db.Text)
-    status = db.Column(db.String(40), default="New", nullable=False)
+    status = db.Column(db.String(40), nullable=False, default="New")
     follow_up_date = db.Column(db.Date)
     assigned_to = db.Column(db.Integer, db.ForeignKey("user.id"))
-    sms_consent = db.Column(db.Boolean, default=True, nullable=False)
-    welcome_sms_sent = db.Column(db.Boolean, default=False, nullable=False)
-    converted_customer_id = db.Column(db.Integer, db.ForeignKey("customer.id"))
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    sms_consent = db.Column(db.Boolean, default=False)
+    welcome_sms_sent = db.Column(db.Boolean, default=False)
+    converted_customer_id = db.Column(db.Integer, db.ForeignKey("customer.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -87,860 +70,568 @@ class Loan(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     customer_id = db.Column(db.Integer, db.ForeignKey("customer.id"), nullable=False)
     loan_type = db.Column(db.String(80), nullable=False)
-    principal = db.Column(db.Numeric(14, 2), nullable=False)
-    interest_rate = db.Column(db.Numeric(7, 2), default=0)
-    term_months = db.Column(db.Integer, default=1)
+    principal = db.Column(db.Numeric(12, 2), nullable=False)
+    interest_rate = db.Column(db.Numeric(5, 2), nullable=False)
+    term_weeks = db.Column(db.Integer, nullable=False)
     purpose = db.Column(db.Text)
-    status = db.Column(db.String(30), default="Pending", nullable=False)
+    status = db.Column(db.String(40), nullable=False, default="Pending")
+    approval_stage = db.Column(db.Integer, nullable=False, default=0)
     applied_at = db.Column(db.DateTime, default=datetime.utcnow)
-    approved_at = db.Column(db.DateTime)
     approved_by = db.Column(db.Integer, db.ForeignKey("user.id"))
-    payments = db.relationship("Payment", backref="loan", lazy=True)
+    disbursed_at = db.Column(db.DateTime)
+    due_date = db.Column(db.Date)
 
 
 class Payment(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     loan_id = db.Column(db.Integer, db.ForeignKey("loan.id"), nullable=False)
-    amount = db.Column(db.Numeric(14, 2), nullable=False)
-    method = db.Column(db.String(50), default="Cash")
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    method = db.Column(db.String(40), nullable=False, default="Cash")
     reference = db.Column(db.String(100))
     received_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    status = db.Column(db.String(30), default="Completed", nullable=False)
-    void_reason = db.Column(db.Text)
-    voided_by = db.Column(db.Integer, db.ForeignKey("user.id"))
-    voided_at = db.Column(db.DateTime)
+    status = db.Column(db.String(30), default="Completed")
 
 
 class Communication(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     customer_id = db.Column(db.Integer, db.ForeignKey("customer.id"))
     prospect_id = db.Column(db.Integer, db.ForeignKey("prospect.id"))
-    channel = db.Column(db.String(30), nullable=False)
-    message = db.Column(db.Text, nullable=False)
-    outcome = db.Column(db.String(160))
+    channel = db.Column(db.String(40), nullable=False)
+    message = db.Column(db.Text)
+    outcome = db.Column(db.String(255))
     next_follow_up = db.Column(db.Date)
     employee_id = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-class SMSLog(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    recipient = db.Column(db.String(30), nullable=False)
-    category = db.Column(db.String(50), nullable=False)
-    message = db.Column(db.Text, nullable=False)
-    status = db.Column(db.String(30), default="Pending")
-    provider_response = db.Column(db.Text)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-
-class Setting(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    key = db.Column(db.String(100), unique=True, nullable=False)
-    value = db.Column(db.Text)
-
-
 class AuditLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80))
-    action = db.Column(db.Text, nullable=False)
+    action = db.Column(db.String(160))
+    details = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+# ----------------------------- HELPERS --------------------------------------
 
-class Document(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    customer_id = db.Column(db.Integer, db.ForeignKey("customer.id"), nullable=False)
-    filename = db.Column(db.String(255), nullable=False)
-    stored_name = db.Column(db.String(255), nullable=False)
-    uploaded_by = db.Column(db.Integer, db.ForeignKey("user.id"))
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+def current_username():
+    return session.get("username", "")
 
-with app.app_context():
-    db.create_all()
+def current_role():
+    return session.get("role", "")
 
-    db.session.execute(text("""
-        ALTER TABLE prospect
-        ADD COLUMN IF NOT EXISTS name VARCHAR(160)
-    """))
-
-    db.session.execute(text("""
-        ALTER TABLE prospect
-        ADD COLUMN IF NOT EXISTS follow_up_date DATE
-    """))
-
-    db.session.execute(text("""
-        ALTER TABLE prospect
-        ADD COLUMN IF NOT EXISTS assigned_to INTEGER
-    """))
-
-    db.session.execute(text("""
-        ALTER TABLE prospect
-        ADD COLUMN IF NOT EXISTS welcome_sms_sent BOOLEAN DEFAULT FALSE
-    """))
-
-    db.session.execute(text("""
-        ALTER TABLE prospect
-        ADD COLUMN IF NOT EXISTS created_by INTEGER
-    """))
-
-    db.session.execute(text("""
-        UPDATE prospect
-        SET name = full_name
-        WHERE name IS NULL
-    """))
-
-    db.session.execute(text("""
-        UPDATE prospect
-        SET follow_up_date = next_followup
-        WHERE follow_up_date IS NULL
-    """))
-
-    db.session.commit()
-
-
-@app.route("/health")
-def health():
-    return {"status": "ok"}, 200
-
-
-# ============================================================
-# AUTHENTICATION AND DASHBOARD
-# ============================================================
-
-def login_required(view):
-    @wraps(view)
+def login_required(fn):
+    @wraps(fn)
     def wrapped(*args, **kwargs):
         if not session.get("logged_in"):
             return redirect(url_for("login"))
-        return view(*args, **kwargs)
+        return fn(*args, **kwargs)
     return wrapped
 
+def roles_required(*roles):
+    def decorator(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            if not session.get("logged_in"):
+                return redirect(url_for("login"))
+            if current_role() not in roles and current_role() != "admin":
+                abort(403)
+            return fn(*args, **kwargs)
+        return wrapped
+    return decorator
+
+def money(value):
+    try:
+        return Decimal(str(value or "0")).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return Decimal("0.00")
+
+def normalize_phone(value):
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if digits.startswith("0") and len(digits) == 10:
+        return "254" + digits[1:]
+    if digits.startswith("254") and len(digits) == 12:
+        return digits
+    if digits.startswith("7") or digits.startswith("1"):
+        if len(digits) == 9:
+            return "254" + digits
+    return digits
+
+def loan_total(loan):
+    return money(loan.principal) + money(loan.principal) * money(loan.interest_rate) / Decimal("100")
+
+def paid_total(loan_id):
+    rows = Payment.query.filter_by(loan_id=loan_id, status="Completed").all()
+    return sum((money(p.amount) for p in rows), Decimal("0.00"))
+
+def loan_balance(loan):
+    return max(Decimal("0.00"), loan_total(loan) - paid_total(loan.id))
+
+def audit(action, details=""):
+    db.session.add(AuditLog(username=current_username(), action=action, details=details))
+
+def bootstrap_database():
+    """Create missing tables and add safe nullable/defaulted columns to older tables."""
+    db.create_all()
+    inspector = inspect(db.engine)
+    additions = {
+        "customer": {
+            "alternate_phone": "VARCHAR(30)", "national_id": "VARCHAR(40)",
+            "location": "VARCHAR(160)", "business_type": "VARCHAR(120)",
+            "address": "VARCHAR(255)", "created_at": "TIMESTAMP"
+        },
+        "prospect": {
+            "interest": "VARCHAR(120)", "location": "VARCHAR(160)",
+            "notes": "TEXT", "status": "VARCHAR(40) DEFAULT 'New'",
+            "follow_up_date": "DATE", "assigned_to": "INTEGER",
+            "created_by": "INTEGER", "sms_consent": "BOOLEAN DEFAULT FALSE",
+            "welcome_sms_sent": "BOOLEAN DEFAULT FALSE",
+            "converted_customer_id": "INTEGER", "created_at": "TIMESTAMP"
+        },
+        "loan": {
+            "loan_type": "VARCHAR(80)", "principal": "NUMERIC(12,2)",
+            "interest_rate": "NUMERIC(5,2)", "term_weeks": "INTEGER",
+            "purpose": "TEXT", "status": "VARCHAR(40) DEFAULT 'Pending'",
+            "approval_stage": "INTEGER DEFAULT 0", "applied_at": "TIMESTAMP",
+            "approved_by": "INTEGER", "disbursed_at": "TIMESTAMP", "due_date": "DATE"
+        },
+        "payment": {
+            "method": "VARCHAR(40) DEFAULT 'Cash'", "reference": "VARCHAR(100)",
+            "received_by": "INTEGER", "created_at": "TIMESTAMP",
+            "status": "VARCHAR(30) DEFAULT 'Completed'"
+        },
+        "communication": {
+            "customer_id": "INTEGER", "prospect_id": "INTEGER",
+            "channel": "VARCHAR(40)", "message": "TEXT", "outcome": "VARCHAR(255)",
+            "next_follow_up": "DATE", "employee_id": "INTEGER", "created_at": "TIMESTAMP"
+        }
+    }
+    for table, cols in additions.items():
+        if table not in inspect(db.engine).get_table_names():
+            continue
+        existing = {c["name"] for c in inspect(db.engine).get_columns(table)}
+        for col, definition in cols.items():
+            if col not in existing:
+                # Only additive columns are used; existing customer/loan/payment data is not dropped.
+                db.session.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{col}" {definition}'))
+    db.session.commit()
+# ----------------------------- UI -------------------------------------------
+
+BASE = """
+<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOGOM INVESTMENT</title><style>
+:root{--g:#075b38;--gold:#c9a227}*{box-sizing:border-box}
+body{margin:0;background:#f3f6f4;font:15px Arial;color:#18251e}
+header{background:var(--g);color:white;padding:16px 4%;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header b{font-size:20px}header small{display:block;color:#f4d875;margin-top:4px}
+nav{background:#06452c;padding:10px 4%;display:flex;gap:14px;flex-wrap:wrap}
+nav a{color:white;text-decoration:none;font-weight:bold}
+main{max-width:1100px;margin:22px auto;padding:0 14px}
+.card{background:white;padding:18px;border-radius:10px;margin:12px 0;box-shadow:0 2px 8px #0001}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+input,select,textarea{width:100%;padding:11px;border:1px solid #ccd5cf;border-radius:6px;margin:5px 0 12px}
+button,.btn{background:var(--g);color:white;border:0;padding:10px 15px;border-radius:6px;text-decoration:none;cursor:pointer;display:inline-block}
+.warn{background:#fff4d7;padding:10px;border-radius:6px}.muted{color:#607067}
+table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;padding:10px;border-bottom:1px solid #e5ebe7}
+h2{color:var(--g)}.gold{color:var(--gold)}.right{float:right}
+</style></head><body>
+<header><div><b>MOGOM INVESTMENT</b><small><i>Your Financial Partner</i></small></div>
+<div><b>Loan Management System</b><small>Responsible lending. Reliable service. Clear records.</small></div></header>
+{% if session.get('logged_in') %}<nav>
+<a href="{{url_for('dashboard')}}">Dashboard</a><a href="{{url_for('customers')}}">Customers</a>
+<a href="{{url_for('prospects')}}">Prospects</a><a href="{{url_for('loans')}}">Loans</a>
+<a href="{{url_for('communications')}}">Communications</a>
+{% if session.get('role') in ['admin','manager'] %}<a href="{{url_for('employees')}}">Employees</a>{% endif %}
+<a href="{{url_for('logout')}}">Logout</a></nav>{% endif %}
+<main>{% with messages=get_flashed_messages() %}{% for m in messages %}<div class="warn">{{m}}</div>{% endfor %}{% endwith %}
+{{body|safe}}</main></body></html>
+"""
+
+def page(body, **context):
+    return render_template_string(BASE, body=render_template_string(body, **context))
+
+# ----------------------------- AUTH -----------------------------------------
 
 @app.route("/")
-def home():
-    if session.get("logged_in"):
-        return redirect(url_for("dashboard"))
-    return redirect(url_for("login"))
-
+def index():
+    return redirect(url_for("dashboard") if session.get("logged_in") else url_for("login"))
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-
-        admin_username = os.environ.get("ADMIN_USERNAME", "Christian")
+        username = (request.form.get("username") or "").strip()
+        password = request.form.get("password") or ""
+        admin_user = os.environ.get("ADMIN_USERNAME", "Christian").strip()
         admin_password = os.environ.get("ADMIN_PASSWORD", "")
-
-        # Administrator login
-        if username == admin_username and admin_password and password == admin_password:
+        if admin_password and username.lower() == admin_user.lower() and password == admin_password:
             session.clear()
-            session["logged_in"] = True
-            session["username"] = username
-            session["role"] = "admin"
+            session.update(logged_in=True, username=admin_user, role="admin")
             return redirect(url_for("dashboard"))
-
-        # Employee login
-        employee = User.query.filter_by(
-            username=username,
-            active=True
-        ).first()
-
-        if employee and employee.check_password(password):
-            session.clear()
-            session["logged_in"] = True
-            session["username"] = employee.username
-            session["user_id"] = employee.id
-            session["role"] = employee.role
-            return redirect(url_for("dashboard"))
-
-        flash("Incorrect username or password.")
-
-    return render_template_string("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>MOGOM INVESTMENT Login</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {
-                margin:0;
-                font-family:Arial;
-                background:#f1f5f2;
-                min-height:100vh;
-                display:flex;
-                justify-content:center;
-                align-items:center;
-            }
-            .box {
-                background:white;
-                width:85%;
-                max-width:380px;
-                padding:28px;
-                border-radius:12px;
-                box-shadow:0 4px 20px #0002;
-            }
-            h2 {color:#075b35;text-align:center;}
-            .tagline {
-                text-align:center;
-                color:#b18a35;
-                font-style:italic;
-            }
-            input {
-                width:100%;
-                box-sizing:border-box;
-                padding:13px;
-                margin:10px 0;
-                border:1px solid #ccc;
-                border-radius:6px;
-            }
-            button {
-                width:100%;
-                padding:13px;
-                background:#075b35;
-                color:white;
-                border:0;
-                border-radius:6px;
-            }
-            .message {color:#b00020;text-align:center;}
-        </style>
-    </head>
-    <body>
-        <div class="box">
-            <h2>MOGOM INVESTMENT</h2>
-            <p class="tagline">Your Financial Partner</p>
-            <h3 style="text-align:center">Login</h3>
-
-            {% with messages = get_flashed_messages() %}
-                {% for message in messages %}
-                    <p class="message">{{ message }}</p>
-                {% endfor %}
-            {% endwith %}
-
-            <form method="POST">
-                <input name="username" placeholder="Username" required>
-                <input name="password" type="password"
-                       placeholder="Password" required>
-                <button type="submit">Login</button>
-            </form>
-        </div>
-    </body>
-    </html>
-    """)
-
+        try:
+            user = User.query.filter_by(username=username, active=True).first()
+            if user and user.check_password(password):
+                session.clear()
+                session.update(logged_in=True, username=user.username, role=user.role)
+                return redirect(url_for("dashboard"))
+        except Exception:
+            app.logger.exception("Employee login failed")
+            db.session.rollback()
+        flash("Incorrect username or password. Check ADMIN_USERNAME and ADMIN_PASSWORD in HCode.")
+    return page("""
+    <div class="card" style="max-width:430px;margin:35px auto"><h2>Sign in</h2>
+    <form method="post"><label>Username</label><input name="username" required autocomplete="username">
+    <label>Password / PIN</label><input name="password" type="password" required autocomplete="current-password">
+    <button type="submit">Login</button></form></div>""")
 
 @app.route("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
 
+# ----------------------------- DASHBOARD ------------------------------------
 
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    customer_count = Customer.query.count()
-    prospect_count = Prospect.query.count()
-    loan_count = Loan.query.count()
+    active_loans = Loan.query.filter(Loan.status.in_(["Approved", "Disbursed", "Active"])).all()
+    outstanding = sum((loan_balance(x) for x in active_loans), Decimal("0.00"))
+    return page("""
+    <h2>Dashboard</h2><div class="grid">
+    <div class="card"><div class="muted">Customers</div><h2>{{customers}}</h2></div>
+    <div class="card"><div class="muted">Prospects</div><h2>{{prospects}}</h2></div>
+    <div class="card"><div class="muted">Loans</div><h2>{{loans}}</h2></div>
+    <div class="card"><div class="muted">Outstanding (KES)</div><h2>{{'{:,.2f}'.format(outstanding)}}</h2></div>
+    </div><div class="card"><h3>Services</h3>Business Loans | Financial Support</div>
+    """, customers=Customer.query.count(), prospects=Prospect.query.count(),
+       loans=Loan.query.count(), outstanding=float(outstanding))
 
-    return render_template_string("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>MOGOM Dashboard</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {margin:0;font-family:Arial;background:#f1f5f2;}
-            header {background:#075b35;color:white;padding:20px;}
-            nav {background:#064629;padding:14px;}
-            nav a {color:white;text-decoration:none;margin:8px;}
-            main {padding:20px;}
-            .card {
-                background:white;padding:20px;margin:12px 0;
-                border-radius:9px;
-            }
-            .number {font-size:25px;color:#075b35;font-weight:bold;}
-        </style>
-    </head>
-    <body>
-        <header>
-            <h2>MOGOM INVESTMENT</h2>
-            <i style="color:#e5c36c">Your Financial Partner</i>
-            <p>Loan Management System</p>
-        </header>
 
-        <nav>
-            <a href="/dashboard">Dashboard</a>
-            <a href="/customers">Customers</a>
-            <a href="/customers/new">Add Customer</a>
-            <a href="/prospects">Prospects</a>
-            <a href="/loans">Loans</a>
-            <a href="/logout">Logout</a>
-        </nav>
+# ----------------------------- CUSTOMERS ------------------------------------
 
-        <main>
-            <div class="card">
-                <h3>Welcome, {{ username }}</h3>
-                <p>Responsible lending. Reliable service. Clear records.</p>
-            </div>
-
-            <div class="card">
-                <h3>Registered Customers</h3>
-                <div class="number">{{ customer_count }}</div>
-            </div>
-
-            <div class="card">
-                <h3>Prospects</h3>
-                <div class="number">{{ prospect_count }}</div>
-            </div>
-
-            <div class="card">
-                <h3>Loan Applications</h3>
-                <div class="number">{{ loan_count }}</div>
-            </div>
-        </main>
-    </body>
-    </html>
-    """,
-        username=session.get("username", "Christian"),
-    customer_count=customer_count,
-    prospect_count=prospect_count,
-    loan_count=loan_count
-    )
-    
-
-# ============================================================
-# CUSTOMER MANAGEMENT
-# ============================================================
-
-@app.route("/customers")
+@app.route("/customers", methods=["GET", "POST"])
 @login_required
 def customers():
-    search = request.args.get("search", "").strip()
-
-    query = Customer.query
-
-    if search:
-        query = query.filter(
-            db.or_(
-                Customer.name.ilike(f"%{search}%"),
-                Customer.phone.ilike(f"%{search}%"),
-                Customer.national_id.ilike(f"%{search}%")
-            )
-        )
-
-    customer_list = query.order_by(Customer.created_at.desc()).all()
-
-    return render_template_string("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>MOGOM - Customers</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body { font-family:Arial; background:#f1f5f2; margin:0; }
-            header { background:#075b35; color:white; padding:20px; }
-            main { padding:18px; }
-            .card { background:white; padding:18px; border-radius:9px;
-                    margin-bottom:15px; }
-            input { padding:12px; width:100%; box-sizing:border-box;
-                    margin:8px 0; border:1px solid #ccc; border-radius:5px; }
-            button,.btn { background:#075b35; color:white; padding:11px 16px;
-                          border:0; border-radius:5px; text-decoration:none; }
-            .customer { background:white; padding:15px; margin:10px 0;
-                        border-radius:7px; }
-            a { color:#075b35; }
-        </style>
-    </head>
-    <body>
-        <header>
-            <h2>MOGOM INVESTMENT</h2>
-            <p>Customer Management</p>
-        </header>
-        <main>
-            <div class="card">
-                <a href="/dashboard">Dashboard</a> |
-                <a href="/customers/new">Add Customer</a>
-            </div>
-
-            <div class="card">
-                <form method="GET">
-                    <input name="search" value="{{ search }}"
-                           placeholder="Search name, phone or ID">
-                    <button type="submit">Search</button>
-                </form>
-            </div>
-
-            <h3>Registered Customers ({{ customer_list|length }})</h3>
-
-            {% for customer in customer_list %}
-            <div class="customer">
-                <strong>{{ customer.name }}</strong><br>
-                Phone: {{ customer.phone }}<br>
-                National ID: {{ customer.national_id or "Not provided" }}<br>
-                <a href="/customers/{{ customer.id }}">View Details</a>
-            </div>
-            {% else %}
-            <div class="card">No customers found.</div>
-            {% endfor %}
-        </main>
-    </body>
-    </html>
-    """, customer_list=customer_list, search=search)
-
-
-@app.route("/customers/new", methods=["GET", "POST"])
-@login_required
-def add_customer():
     if request.method == "POST":
-        name = request.form.get("name", "").strip()
-        phone = request.form.get("phone", "").strip()
-        national_id = request.form.get("national_id", "").strip()
-        address = request.form.get("address", "").strip()
-        occupation = request.form.get("occupation", "").strip()
-
-        if not name or not phone:
-            flash("Customer name and phone number are required.")
-            return redirect(url_for("add_customer"))
-
-        existing = Customer.query.filter(
-            db.or_(
-                Customer.phone == phone,
-                db.and_(
-                    Customer.national_id == national_id,
-                    national_id != ""
-                )
-            )
-        ).first()
-
-        if existing:
-            flash("This customer already exists in the system.")
+        name = (request.form.get("name") or "").strip()
+        phone = normalize_phone(request.form.get("phone"))
+        if not name or len(phone) != 12:
+            flash("Enter a customer name and valid Kenyan phone number.")
+        elif Customer.query.filter_by(phone=phone).first():
+            flash("Existing customer: that phone number is already registered.")
+        else:
+            c = Customer(name=name, phone=phone,
+                         alternate_phone=normalize_phone(request.form.get("alternate_phone")),
+                         national_id=request.form.get("national_id","").strip(),
+                         location=request.form.get("location","").strip(),
+                         business_type=request.form.get("business_type","").strip(),
+                         address=request.form.get("address","").strip())
+            db.session.add(c); audit("Customer created", phone); db.session.commit()
+            flash("Customer registered successfully.")
             return redirect(url_for("customers"))
+    rows = Customer.query.order_by(Customer.created_at.desc()).all()
+    return page("""
+    <h2>Customers</h2><div class="card"><h3>Register customer</h3><form method="post" class="grid">
+    <div>Name<input name="name" required></div><div>Phone<input name="phone" placeholder="07XXXXXXXX" required></div>
+    <div>Alternate phone<input name="alternate_phone"></div><div>National ID<input name="national_id"></div>
+    <div>Location / Market<input name="location"></div><div>Business type<input name="business_type"></div>
+    <div>Address<input name="address"></div><div style="align-self:end"><button>Save customer</button></div>
+    </form></div><div class="card"><h3>Customer register</h3><table><tr><th>Name</th><th>Phone</th><th>Location</th><th>Business</th></tr>
+    {% for c in rows %}<tr><td>{{c.name}}</td><td>{{c.phone}}</td><td>{{c.location or '-'}}</td><td>{{c.business_type or '-'}}</td></tr>{% endfor %}</table></div>
+    """, rows=rows)
 
-        customer = Customer(
-            name=name,
-            phone=phone,
-            national_id=national_id or None,
-            address=address,
-            occupation=occupation,
-            created_at=datetime.utcnow()
-        )
+# ----------------------------- PROSPECTS ------------------------------------
 
-        db.session.add(customer)
-        db.session.commit()
-
-        db.session.add(AuditLog(
-            username=session.get("username"),
-            action=f"Registered customer: {name}"
-        ))
-        db.session.commit()
-
-        flash("Customer registered successfully.")
-        return redirect(url_for("customers"))
-
-    return render_template_string("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Add Customer - MOGOM</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body { font-family:Arial; background:#f1f5f2; margin:0; }
-            header { background:#075b35; color:white; padding:20px; }
-            main { padding:20px; max-width:600px; margin:auto; }
-            .card { background:white; padding:20px; border-radius:10px; }
-            input { width:100%; padding:12px; margin:8px 0 15px;
-                    box-sizing:border-box; border:1px solid #ccc;
-                    border-radius:5px; }
-            button { width:100%; background:#075b35; color:white; padding:13px;
-                     border:0; border-radius:5px; font-size:16px; }
-            label { font-weight:bold; }
-        </style>
-    </head>
-    <body>
-        <header>
-            <h2>MOGOM INVESTMENT</h2>
-            <p>New Customer Registration</p>
-        </header>
-        <main>
-            <p><a href="/customers">Back to Customers</a></p>
-            <div class="card">
-                {% with messages = get_flashed_messages() %}
-                    {% for message in messages %}
-                        <p>{{ message }}</p>
-                    {% endfor %}
-                {% endwith %}
-
-                <form method="POST">
-                    <label>Full Name *</label>
-                    <input name="name" required>
-
-                    <label>Phone Number *</label>
-                    <input name="phone" placeholder="07XXXXXXXX or 01XXXXXXXX"
-                           required>
-
-                    <label>National ID</label>
-                    <input name="national_id">
-
-                    <label>Business / Market Location</label>
-                    <input name="address">
-
-                    <label>Occupation / Business Type</label>
-                    <input name="occupation">
-
-                    <br><br>
-                    <button type="submit">Register Customer</button>
-                </form>
-            </div>
-        </main>
-    </body>
-    </html>
-    """)
-
-
-@app.route("/customers/<int:customer_id>")
-@login_required
-def customer_details(customer_id):
-    customer = Customer.query.get_or_404(customer_id)
-    loans = Loan.query.filter_by(customer_id=customer.id).all()
-
-    return render_template_string("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Customer Details - MOGOM</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body { font-family:Arial; background:#f1f5f2; margin:0; }
-            header { background:#075b35; color:white; padding:20px; }
-            main { padding:20px; }
-            .card { background:white; padding:20px; border-radius:9px;
-                    margin-bottom:15px; }
-        </style>
-    </head>
-    <body>
-        <header>
-            <h2>MOGOM INVESTMENT</h2>
-            <p>Customer Profile</p>
-        </header>
-        <main>
-            <p><a href="/customers">Back to Customers</a></p>
-            <div class="card">
-                <h2>{{ customer.name }}</h2>
-                <p><strong>Phone:</strong> {{ customer.phone }}</p>
-                <p><strong>National ID:</strong>
-                   {{ customer.national_id or "Not provided" }}</p>
-                <p><strong>Location:</strong>
-                   {{ customer.address or "Not provided" }}</p>
-                <p><strong>Occupation:</strong>
-                   {{ customer.occupation or "Not provided" }}</p>
-                <p><strong>Registered:</strong>
-                   {{ customer.created_at.strftime("%d-%m-%Y") if customer.created_at else "Not available" }}</p>
-            </div>
-
-            <div class="card">
-                <h3>Customer Loans</h3>
-                {% for loan in loans %}
-                    <p>Loan #{{ loan.id }} -
-                       {{ loan.loan_type }} -
-                       KES {{ loan.principal }} -
-                       {{ loan.status }}</p>
-                {% else %}
-                    <p>No loans recorded.</p>
-                {% endfor %}
-            </div>
-        </main>
-    </body>
-    </html>
-    """, customer=customer, loans=loans)
-
-
-
-
-# ============================================================
-# PROSPECT MANAGEMENT
-# ============================================================
-
-@app.route("/prospects")
+@app.route("/prospects", methods=["GET", "POST"])
 @login_required
 def prospects():
-    search = request.args.get("search", "").strip()
-
-    query = Prospect.query
-
-    if search:
-        query = query.filter(
-            db.or_(
-                Prospect.name.ilike(f"%{search}%"),
-                Prospect.phone.ilike(f"%{search}%"),
-                Prospect.interest.ilike(f"%{search}%")
-            )
-        )
-
-    prospect_list = query.order_by(
-        Prospect.created_at.desc()
-    ).all()
-
-    return render_template_string("""
-    <html>
-    <head>
-        <title>MOGOM - Prospects</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {font-family:Arial;background:#f1f5f2;margin:0}
-            header {background:#075b35;color:white;padding:18px}
-            main {padding:15px}
-            .card {background:white;padding:16px;
-                   border-radius:9px;margin-bottom:12px}
-            input {width:100%;padding:12px;box-sizing:border-box;
-                   margin:8px 0;border:1px solid #ccc}
-            button,.btn {background:#075b35;color:white;
-                         padding:11px;border:0;border-radius:5px;
-                         text-decoration:none}
-            a {color:#075b35}
-        </style>
-    </head>
-    <body>
-        <header>
-            <h2>MOGOM INVESTMENT</h2>
-            <p>Prospect Management</p>
-        </header>
-        <main>
-            <p><a href="/dashboard">Dashboard</a></p>
-            <a class="btn" href="/prospects/new">Add Prospect</a>
-
-            <div class="card">
-                <form method="GET">
-                    <input name="search" value="{{ search }}"
-                    placeholder="Search prospect name or phone">
-                    <button>Search</button>
-                </form>
-            </div>
-
-            <h3>Prospects ({{ prospect_list|length }})</h3>
-
-            {% for p in prospect_list %}
-            <div class="card">
-                <strong>{{ p.name }}</strong><br>
-                Phone: {{ p.phone }}<br>
-                Business: {{ p.interest or "Not provided" }}<br>
-                Status: {{ p.status }}<br>
-                Follow-up: {{ p.follow_up_date or "Not set" }}<br>
-                <a href="/prospects/{{ p.id }}">View Details</a>
-            </div>
-            {% else %}
-            <div class="card">No prospects found.</div>
-            {% endfor %}
-        </main>
-    </body>
-    </html>
-    """, prospect_list=prospect_list, search=search)
-
-
-@app.route("/prospects/new", methods=["GET", "POST"])
-@login_required
-def add_prospect():
     if request.method == "POST":
-        name = request.form.get("name", "").strip()
-        phone = request.form.get("phone", "").strip()
-        interest = request.form.get("interest", "").strip()
-        notes = request.form.get("notes", "").strip()
-
-        if not name or not phone:
-            flash("Name and phone are required.")
-            return redirect(url_for("add_prospect"))
-
-        existing_customer = Customer.query.filter_by(
-            phone=phone
-        ).first()
-
-        existing_prospect = Prospect.query.filter_by(
-            phone=phone
-        ).first()
-
-        if existing_customer or existing_prospect:
-            flash("This phone number already exists.")
+        name = (request.form.get("name") or "").strip()
+        phone = normalize_phone(request.form.get("phone"))
+        if not name or len(phone) != 12:
+            flash("Enter the prospect's name and a valid Kenyan phone number.")
+        elif Customer.query.filter_by(phone=phone).first() or Prospect.query.filter_by(phone=phone).first():
+            flash("EXISTING: this phone number is already registered as a customer or prospect.")
+        else:
+            p = Prospect(name=name, phone=phone,
+                         interest=request.form.get("interest","").strip(),
+                         location=request.form.get("location","").strip(),
+                         notes=request.form.get("notes","").strip(),
+                         status="New", created_by=None,
+                         sms_consent=bool(request.form.get("sms_consent")))
+            db.session.add(p); audit("Prospect created", phone); db.session.commit()
+            flash("Prospect saved successfully.")
             return redirect(url_for("prospects"))
-
-        prospect = Prospect(
-            name=name,
-            phone=phone,
-            interest=interest,
-            notes=notes,
-            status="New",
-            created_by=session.get("user_id"),
-            assigned_to=session.get("user_id")
-        )
-
-        db.session.add(prospect)
-        db.session.commit()
-
-        flash("Prospect registered successfully.")
-        return redirect(url_for("prospects"))
-
-    return render_template_string("""
-    <html>
-    <head>
-        <title>Add Prospect</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {font-family:Arial;background:#f1f5f2;padding:15px}
-            .card {background:white;padding:20px;border-radius:9px;
-                   max-width:500px;margin:auto}
-            input,textarea {width:100%;padding:12px;
-                   margin:8px 0;box-sizing:border-box}
-            button {width:100%;padding:13px;background:#075b35;
-                    color:white;border:0;border-radius:5px}
-        </style>
-    </head>
-    <body>
-        <div class="card">
-            <h2 style="color:#075b35">Add New Prospect</h2>
-            <p><a href="/prospects">Back to Prospects</a></p>
-            <form method="POST">
-                <label>Full Name *</label>
-                <input name="name" required>
-
-                <label>Phone Number *</label>
-                <input name="phone" placeholder="07XXXXXXXX" required>
-
-                <label>Business Type</label>
-                <input name="interest">
-
-                <label>Location / Market</label>
-                <input name="location">
-
-                <label>Feedback / Notes</label>
-                <textarea name="notes"></textarea>
-
-                <button type="submit">Save Prospect</button>
-            </form>
-        </div>
-    </body>
-    </html>
-    """)
-
+    term = request.args.get("q","").strip()
+    query = Prospect.query
+    if term:
+        like = f"%{term}%"
+        query = query.filter(db.or_(Prospect.name.ilike(like), Prospect.phone.ilike(like),
+                                    Prospect.interest.ilike(like), Prospect.location.ilike(like)))
+    rows = query.order_by(Prospect.created_at.desc()).all()
+    return page("""
+    <h2>Prospect management</h2><div class="card"><h3>Register prospect</h3>
+    <form method="post" class="grid"><div>Name<input name="name" required></div>
+    <div>Phone<input name="phone" placeholder="07XXXXXXXX" required></div>
+    <div>Type of business / Interest<input name="interest"></div><div>Location<input name="location"></div>
+    <div>Feedback / Notes<input name="notes"></div><div><label><input type="checkbox" name="sms_consent" value="1" style="width:auto"> Consents to SMS</label></div>
+    <div style="align-self:end"><button>Save prospect</button></div></form></div>
+    <div class="card"><form method="get"><input name="q" value="{{term}}" placeholder="Search name, phone, business or location"><button>Search</button></form>
+    <table><tr><th>Name</th><th>Phone</th><th>Business</th><th>Location</th><th>Status</th><th></th></tr>
+    {% for p in rows %}<tr><td>{{p.name}}</td><td>{{p.phone}}</td><td>{{p.interest or '-'}}</td><td>{{p.location or '-'}}</td><td>{{p.status}}</td>
+    <td><a href="{{url_for('prospect_detail', prospect_id=p.id)}}">Open</a></td></tr>{% endfor %}</table></div>
+    """, rows=rows, term=term)
 
 @app.route("/prospects/<int:prospect_id>", methods=["GET", "POST"])
 @login_required
-def prospect_details(prospect_id):
-    prospect = Prospect.query.get_or_404(prospect_id)
-
+def prospect_detail(prospect_id):
+    p = Prospect.query.get_or_404(prospect_id)
     if request.method == "POST":
         action = request.form.get("action")
-
-        if action == "update":
-            prospect.status = request.form.get("status")
-            follow_up = request.form.get("follow_up_date")
-
-            prospect.follow_up_date = (
-                date.fromisoformat(follow_up) if follow_up else None
-            )
-
-            prospect.notes = request.form.get("notes", "").strip()
-
-            db.session.commit()
-            flash("Prospect updated successfully.")
-
-        elif action == "convert":
-            if prospect.converted_customer_id:
-                flash("This prospect has already been converted.")
-                return redirect(url_for(
-                    "prospect_details", prospect_id=prospect.id
-                ))
-
-            existing = Customer.query.filter_by(
-                phone=prospect.phone
-            ).first()
-
+        if action == "convert":
+            existing = Customer.query.filter_by(phone=p.phone).first()
             if existing:
-                prospect.status = "Converted"
-                prospect.converted_customer_id = existing.id
-                db.session.commit()
-                flash("Existing customer linked successfully.")
+                customer = existing
             else:
-                customer = Customer(
-                    name=prospect.name,
-                    phone=prospect.phone,
-                    occupation=prospect.interest,
-                    created_at=datetime.utcnow()
-                )
+                customer = Customer(name=p.name, phone=p.phone, location=p.location,
+                                    business_type=p.interest)
+                db.session.add(customer); db.session.flush()
+            p.converted_customer_id = customer.id
+            p.status = "Converted"
+            audit("Prospect converted", f"{p.id} -> customer {customer.id}")
+            db.session.commit()
+            flash("Prospect converted and linked to customer record.")
+            return redirect(url_for("prospect_detail", prospect_id=p.id))
+        if action == "update":
+            status = request.form.get("status","New")
+            if status not in ["New","Contacted","Interested","Not Interested","Converted"]:
+                abort(400)
+            if status == "Converted" and not p.converted_customer_id:
+                flash("Use the Convert button to create/link the customer record.")
+            else:
+                p.status = status
+                p.name = request.form.get("name",p.name).strip() or p.name
+                p.interest = request.form.get("interest","").strip()
+                p.location = request.form.get("location","").strip()
+                p.notes = request.form.get("notes","").strip()
+                follow = request.form.get("follow_up_date","")
+                p.follow_up_date = date.fromisoformat(follow) if follow else None
+                audit("Prospect updated", str(p.id)); db.session.commit()
+                flash("Prospect updated.")
+            return redirect(url_for("prospect_detail", prospect_id=p.id))
+        if action == "communication":
+            channel = request.form.get("channel","Call")
+            if channel not in ["Call","SMS","WhatsApp","Email","In-person"]:
+                abort(400)
+            follow = request.form.get("next_follow_up","")
+            record = Communication(prospect_id=p.id, channel=channel,
+                message=request.form.get("message","").strip(),
+                outcome=request.form.get("outcome","").strip(),
+                next_follow_up=date.fromisoformat(follow) if follow else None)
+            db.session.add(record)
+            if follow: p.follow_up_date = date.fromisoformat(follow)
+            audit("Prospect communication logged", str(p.id)); db.session.commit()
+            flash("Communication history saved.")
+            return redirect(url_for("prospect_detail", prospect_id=p.id))
+    history = Communication.query.filter_by(prospect_id=p.id).order_by(Communication.created_at.desc()).all()
+    return page("""
+    <h2>Prospect: {{p.name}}</h2><div class="card"><form method="post"><input type="hidden" name="action" value="update">
+    <div class="grid"><div>Name<input name="name" value="{{p.name}}" required></div>
+    <div>Phone<input value="{{p.phone}}" disabled></div><div>Business / Interest<input name="interest" value="{{p.interest or ''}}"></div>
+    <div>Location<input name="location" value="{{p.location or ''}}"></div>
+    <div>Status<select name="status">{% for s in ['New','Contacted','Interested','Not Interested','Converted'] %}<option {% if p.status==s %}selected{% endif %}>{{s}}</option>{% endfor %}</select></div>
+    <div>Follow-up date<input type="date" name="follow_up_date" value="{{p.follow_up_date or ''}}"></div></div>
+    <label>Feedback / Notes</label><textarea name="notes">{{p.notes or ''}}</textarea><button>Update prospect</button></form>
+    {% if not p.converted_customer_id %}<form method="post" style="margin-top:12px"><input type="hidden" name="action" value="convert"><button>Convert to customer</button></form>{% else %}<p>Converted customer ID: {{p.converted_customer_id}}</p>{% endif %}
+    </div><div class="card"><h3>Record communication</h3><form method="post"><input type="hidden" name="action" value="communication">
+    <div class="grid"><div>Channel<select name="channel">{% for c in ['Call','SMS','WhatsApp','Email','In-person'] %}<option>{{c}}</option>{% endfor %}</select></div>
+    <div>Next follow-up<input type="date" name="next_follow_up"></div></div>
+    <label>Message</label><textarea name="message"></textarea><label>Outcome</label><input name="outcome"><button>Save communication</button></form></div>
+    <div class="card"><h3>Communication history</h3><table><tr><th>Date</th><th>Channel</th><th>Message</th><th>Outcome</th><th>Follow-up</th></tr>
+    {% for h in history %}<tr><td>{{h.created_at.strftime('%Y-%m-%d %H:%M')}}</td><td>{{h.channel}}</td><td>{{h.message or '-'}}</td><td>{{h.outcome or '-'}}</td><td>{{h.next_follow_up or '-'}}</td></tr>{% endfor %}</table></div>
+    """, p=p, history=history)
 
-                db.session.add(customer)
+# ----------------------------- LOANS ----------------------------------------
+
+@app.route("/loans", methods=["GET", "POST"])
+@login_required
+def loans():
+    if request.method == "POST":
+        customer_id = request.form.get("customer_id", type=int)
+        customer = db.session.get(Customer, customer_id) if customer_id else None
+        principal = money(request.form.get("principal"))
+        kind = request.form.get("loan_type")
+        weeks = request.form.get("term_weeks", type=int)
+        rate = Decimal("22.00") if weeks == 4 else Decimal("26.00") if weeks == 8 else None
+        if not customer or principal < 5000 or principal > 150000 or weeks not in [4,8] or not rate:
+            flash("Select a customer, enter KES 5,000–150,000 and choose a valid 4- or 8-week term.")
+        elif kind not in ["Maziwa loan","Service loan","Shops loan"]:
+            flash("Select a valid loan product.")
+        elif kind == "Shops loan" and weeks != 8:
+            flash("Shops loan is an 8-week product.")
+        elif kind in ["Maziwa loan","Service loan"] and weeks != 4:
+            flash("Maziwa and Service loans are 4-week products.")
+        else:
+            due = date.today() + timedelta(weeks=weeks)
+            loan = Loan(customer_id=customer.id, loan_type=kind, principal=principal,
+                        interest_rate=rate, term_weeks=weeks,
+                        purpose=request.form.get("purpose","").strip(),
+                        status="Pending", approval_stage=0, due_date=due)
+            db.session.add(loan); audit("Loan application created", customer.phone); db.session.commit()
+            flash("Loan application submitted for approval.")
+            return redirect(url_for("loans"))
+    rows = Loan.query.order_by(Loan.applied_at.desc()).all()
+    customers_list = Customer.query.order_by(Customer.name).all()
+    return page("""
+    <h2>Loan management</h2><div class="card"><h3>New loan application</h3><form method="post" class="grid">
+    <div>Customer<select name="customer_id" required><option value="">Choose customer</option>{% for c in customers_list %}<option value="{{c.id}}">{{c.name}} - {{c.phone}}</option>{% endfor %}</select></div>
+    <div>Loan product<select name="loan_type"><option>Maziwa loan</option><option>Service loan</option><option>Shops loan</option></select></div>
+    <div>Amount (KES)<input name="principal" type="number" min="5000" max="150000" required></div>
+    <div>Term<select name="term_weeks"><option value="4">4 weeks - 22%</option><option value="8">8 weeks - 26%</option></select></div>
+    <div>Purpose<input name="purpose"></div><div style="align-self:end"><button>Submit application</button></div></form></div>
+    <div class="card"><h3>Loan register</h3><table><tr><th>ID</th><th>Customer</th><th>Product</th><th>Principal</th><th>Rate</th><th>Status</th><th>Balance</th><th>Action</th></tr>
+    {% for l in rows %}<tr><td>{{l.id}}</td><td>{{customer_names.get(l.customer_id,'-')}}</td><td>{{l.loan_type}}</td><td>{{l.principal}}</td><td>{{l.interest_rate}}%</td><td>{{l.status}}</td><td>{{balances[l.id]}}</td>
+    <td><a href="{{url_for('loan_detail', loan_id=l.id)}}">Open</a></td></tr>{% endfor %}</table></div>
+    """, rows=rows, customers_list=customers_list,
+       customer_names={c.id:c.name for c in customers_list},
+       balances={l.id:float(loan_balance(l)) for l in rows})
+
+@app.route("/loans/<int:loan_id>", methods=["GET", "POST"])
+@login_required
+def loan_detail(loan_id):
+    loan = Loan.query.get_or_404(loan_id)
+    if request.method == "POST":
+        action = request.form.get("action")
+        role = current_role()
+        if action == "approve":
+            if role not in ["admin","manager","underwriter"]:
+                abort(403)
+            if loan.status != "Pending":
+                flash("Only pending applications can be approved.")
+            elif loan.approval_stage == 0:
+                loan.approval_stage = 1
+                loan.status = "Under Review"
+                audit("Loan first approval", str(loan.id))
+            else:
+                loan.approval_stage = 2
+                loan.status = "Approved"
+                loan.approved_by = None
+                audit("Loan final approval", str(loan.id))
+            db.session.commit()
+            flash("Approval stage updated.")
+        elif action == "disburse":
+            if role not in ["admin","manager","finance"]:
+                abort(403)
+            if loan.status != "Approved":
+                flash("Loan must receive both approval stages before disbursement.")
+            else:
+                loan.status = "Disbursed"
+                loan.disbursed_at = datetime.utcnow()
+                audit("Loan disbursed", str(loan.id)); db.session.commit()
+                flash("Loan marked as disbursed.")
+        elif action == "payment":
+            if role not in ["admin","manager","finance","agent"]:
+                abort(403)
+            amount = money(request.form.get("amount"))
+            if loan.status not in ["Disbursed","Active"] or amount <= 0 or amount > loan_balance(loan):
+                flash("Payment must be positive and cannot exceed the outstanding balance.")
+            else:
+                db.session.add(Payment(loan_id=loan.id, amount=amount,
+                    method=request.form.get("method","Cash"),
+                    reference=request.form.get("reference","").strip()))
                 db.session.flush()
+                if loan_balance(loan) - amount <= 0:
+                    loan.status = "Completed"
+                audit("Loan payment received", str(loan.id)); db.session.commit()
+                flash("Payment recorded.")
+        return redirect(url_for("loan_detail", loan_id=loan.id))
+    customer = db.session.get(Customer, loan.customer_id)
+    payments = Payment.query.filter_by(loan_id=loan.id, status="Completed").order_by(Payment.created_at.desc()).all()
+    return page("""
+    <h2>Loan #{{loan.id}}</h2><div class="card"><p>Customer: {{customer.name if customer else '-'}}</p>
+    <p>Product: {{loan.loan_type}} | Principal: KES {{loan.principal}} | Interest: {{loan.interest_rate}}%</p>
+    <p>Term: {{loan.term_weeks}} weeks | Total due: KES {{total}} | Paid: KES {{paid}} | Balance: KES {{balance}}</p>
+    <p>Status: <b>{{loan.status}}</b> | Approval stage: {{loan.approval_stage}}/2 | Due: {{loan.due_date}}</p>
+    {% if loan.status in ['Pending','Under Review'] and session.get('role') in ['admin','manager','underwriter'] %}
+    <form method="post"><input type="hidden" name="action" value="approve"><button>Approve next stage</button></form>{% endif %}
+    {% if loan.status=='Approved' and session.get('role') in ['admin','manager','finance'] %}
+    <form method="post"><input type="hidden" name="action" value="disburse"><button>Confirm disbursement</button></form>{% endif %}
+    </div>{% if loan.status in ['Disbursed','Active'] %}<div class="card"><h3>Record repayment</h3><form method="post" class="grid">
+    <input type="hidden" name="action" value="payment"><div>Amount<input name="amount" type="number" min="1" step="0.01" required></div>
+    <div>Method<select name="method"><option>M-Pesa</option><option>Cash</option><option>Bank</option></select></div>
+    <div>Reference<input name="reference"></div><div style="align-self:end"><button>Save payment</button></div></form></div>{% endif %}
+    <div class="card"><h3>Repayment history</h3><table><tr><th>Date</th><th>Amount</th><th>Method</th><th>Reference</th></tr>
+    {% for p in payments %}<tr><td>{{p.created_at.strftime('%Y-%m-%d')}}</td><td>{{p.amount}}</td><td>{{p.method}}</td><td>{{p.reference or '-'}}</td></tr>{% endfor %}</table></div>
+    """, loan=loan, customer=customer, total=loan_total(loan),
+       paid=paid_total(loan.id), balance=loan_balance(loan), payments=payments)
 
-                prospect.status = "Converted"
-                prospect.converted_customer_id = customer.id
+# ----------------------------- COMMUNICATIONS -------------------------------
 
-                db.session.commit()
-                flash("Prospect converted into customer.")
+@app.route("/communications")
+@login_required
+def communications():
+    rows = Communication.query.order_by(Communication.created_at.desc()).limit(300).all()
+    return page("""
+    <h2>Communication history</h2><div class="card"><table><tr><th>Date</th><th>Channel</th><th>Customer ID</th><th>Prospect ID</th><th>Message</th><th>Outcome</th></tr>
+    {% for x in rows %}<tr><td>{{x.created_at.strftime('%Y-%m-%d %H:%M')}}</td><td>{{x.channel}}</td><td>{{x.customer_id or '-'}}</td><td>{{x.prospect_id or '-'}}</td><td>{{x.message or '-'}}</td><td>{{x.outcome or '-'}}</td></tr>{% endfor %}</table></div>
+    """, rows=rows)
+# ----------------------------- EMPLOYEES ------------------------------------
 
-        return redirect(url_for(
-            "prospect_details", prospect_id=prospect.id
-        ))
+@app.route("/employees", methods=["GET", "POST"])
+@roles_required("admin","manager")
+def employees():
+    if request.method == "POST":
+        username = request.form.get("username","").strip()
+        password = request.form.get("password","")
+        role = request.form.get("role","agent")
+        if not username or len(password) < 4 or role not in ["agent","manager","underwriter","finance"]:
+            flash("Enter username, password of at least 4 characters and a valid role.")
+        elif User.query.filter_by(username=username).first():
+            flash("That username already exists.")
+        else:
+            u = User(username=username, role=role, active=True)
+            u.set_password(password); db.session.add(u); audit("Employee created", username); db.session.commit()
+            flash("Employee account created.")
+    users = User.query.order_by(User.username).all()
+    return page("""
+    <h2>Employees</h2><div class="card"><form method="post" class="grid">
+    <div>Username<input name="username" required></div><div>Temporary password / PIN<input name="password" type="password" required></div>
+    <div>Role<select name="role"><option>agent</option><option>manager</option><option>underwriter</option><option>finance</option></select></div>
+    <div style="align-self:end"><button>Create employee</button></div></form></div>
+    <div class="card"><table><tr><th>Username</th><th>Role</th><th>Active</th></tr>{% for u in users %}<tr><td>{{u.username}}</td><td>{{u.role}}</td><td>{{u.active}}</td></tr>{% endfor %}</table></div>
+    """, users=users)
 
-    return render_template_string("""
-    <html>
-    <head>
-        <title>Prospect Details</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>
-            body {font-family:Arial;background:#f1f5f2;padding:15px}
-            .card {background:white;padding:18px;border-radius:9px}
-            input,select,textarea {width:100%;padding:11px;
-                                  margin:8px 0;box-sizing:border-box}
-            button {background:#075b35;color:white;padding:12px;
-                    border:0;border-radius:5px;width:100%;margin-top:10px}
-        </style>
-    </head>
-    <body>
-        <p><a href="/prospects">Back to Prospects</a></p>
-        <div class="card">
-            <h2>{{ prospect.name }}</h2>
-            <p>Phone: {{ prospect.phone }}</p>
-            <p>Business: {{ prospect.interest or "Not provided" }}</p>
-            <p>Status: {{ prospect.status }}</p>
+# ----------------------------- SYSTEM ---------------------------------------
 
-            <h3>Update Prospect</h3>
-            <form method="POST">
-                <input type="hidden" name="action" value="update">
+@app.route("/health")
+def health():
+    try:
+        db.session.execute(text("SELECT 1"))
+        return {"status":"ok","database":"connected"}, 200
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Health check database failure")
+        return {"status":"error","database":"unavailable"}, 503
 
-                <label>Status</label>
-                <select name="status">
-                    {% for s in ["New","Contacted","Interested",
-                    "Not Interested","Converted"] %}
-                    <option value="{{ s }}"
-                    {% if prospect.status == s %}selected{% endif %}>
-                        {{ s }}
-                    </option>
-                    {% endfor %}
-                </select>
+@app.errorhandler(403)
+def forbidden(error):
+    return page("<div class='card'><h2>Access denied</h2><p>You do not have permission to perform this action.</p></div>"), 403
 
-                <label>Follow-up Date</label>
-                <input type="date" name="follow_up_date"
-                value="{{ prospect.follow_up_date or '' }}">
+@app.errorhandler(404)
+def not_found(error):
+    return page("<div class='card'><h2>Page not found</h2><a href='{{url_for(\"dashboard\")}}'>Return to dashboard</a></div>"), 404
 
-                <label>Feedback / Notes</label>
-                <textarea name="notes">{{ prospect.notes or "" }}</textarea>
+@app.errorhandler(500)
+def server_error(error):
+    db.session.rollback()
+    app.logger.exception("Unhandled application error")
+    return page("<div class='card'><h2>Something went wrong</h2><p>The error has been recorded in HCode Logs. Your records have not been intentionally deleted.</p><a href='{{url_for(\"dashboard\")}}'>Return to dashboard</a></div>"), 500
 
-                <button type="submit">Update Prospect</button>
-            </form>
+with app.app_context():
+    try:
+        bootstrap_database()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Database initialization/migration failed")
 
-            {% if prospect.status != "Converted" %}
-            <hr>
-            <form method="POST"
-            onsubmit="return confirm('Convert this prospect into a customer?')">
-                <input type="hidden" name="action" value="convert">
-                <button type="submit">Convert to Customer</button>
-            </form>
-            {% else %}
-            <p>Customer conversion completed.</p>
-            <a href="/customers/{{ prospect.converted_customer_id }}">
-                View Customer Profile
-            </a>
-            {% endif %}
-        </div>
-    </body>
-    </html>
-    """, prospect=prospect)
-
-
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 3000)))
