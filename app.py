@@ -22,7 +22,7 @@ db = SQLAlchemy(app)
 
 # ----------------------------- DATABASE MODELS -----------------------------
 
-class User(db.Model)9
+class User(db.Model):
 ll l
 n
     id = db.Column(db.Integer, primary_key=True)
