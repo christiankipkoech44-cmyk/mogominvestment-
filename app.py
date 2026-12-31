@@ -8,7 +8,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import inspect, text
 from werkzeug.security import generate_password_hash, check_password_hash
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=".", static_url_path="/static")
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-before-launch")
 db_url = os.environ.get("DATABASE_URL", "sqlite:///mogom.db")
 if db_url.startswith("postgres://"):
