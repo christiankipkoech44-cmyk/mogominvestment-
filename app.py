@@ -647,6 +647,14 @@ def server_error(error):
     return page("<div class='card'><h2>Something went wrong</h2><p>The error has been recorded in HCode Logs. Your records have not been intentionally deleted.</p><a href='{{url_for(\"dashboard\")}}'>Return to dashboard</a></div>"), 500
 
 with app.app_context():
+
+    # Safe database migration: audit_log.details
+    with db.engine.begin() as connection:
+        connection.execute(text("""
+            ALTER TABLE audit_log
+            ADD COLUMN IF NOT EXISTS details VARCHAR(255)
+        """))
+
     try:
         bootstrap_database()
     except Exception:
