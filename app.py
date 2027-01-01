@@ -596,29 +596,134 @@ def communications():
     """, rows=rows)
 # ----------------------------- EMPLOYEES ------------------------------------
 
+
 @app.route("/employees", methods=["GET", "POST"])
-@roles_required("admin","manager")
+@roles_required("admin")
 def employees():
     if request.method == "POST":
-        username = request.form.get("username","").strip()
-        password = request.form.get("password","")
-        role = request.form.get("role","agent")
-        if not username or len(password) < 4 or role not in ["agent","manager","underwriter","finance"]:
-            flash("Enter username, password of at least 4 characters and a valid role.")
-        elif User.query.filter_by(username=username).first():
-            flash("That username already exists.")
-        else:
-            u = User(username=username, role=role, active=True)
-            u.set_password(password); db.session.add(u); audit("Employee created", username); db.session.commit()
-            flash("Employee account created.")
+        action = request.form.get("action", "")
+        user_id = request.form.get("user_id", type=int)
+        u = User.query.get(user_id) if user_id else None
+
+        if action == "create":
+            username = request.form.get("username", "").strip()
+            password = request.form.get("password", "")
+            role = request.form.get("role", "agent")
+
+            if not username or len(password) < 4 or role not in ["agent", "manager", "underwriter", "finance"]:
+                flash("Enter a username, password of at least 4 characters and a valid role.")
+            elif User.query.filter_by(username=username).first():
+                flash("That username already exists.")
+            else:
+                u = User(username=username, role=role, active=True)
+                u.set_password(password)
+                db.session.add(u)
+                audit("Employee created", username)
+                db.session.commit()
+                flash("Employee account created successfully.")
+
+        elif not u:
+            flash("Employee not found.")
+
+        elif u.role == "admin":
+            flash("Admin accounts are protected.")
+
+        elif action == "toggle":
+            u.active = not u.active
+            audit("Employee status changed", u.username)
+            db.session.commit()
+            flash("Employee account status updated.")
+
+        elif action == "reset":
+            password = request.form.get("new_password", "")
+            if len(password) < 4:
+                flash("New password must have at least 4 characters.")
+            else:
+                u.set_password(password)
+                audit("Employee password reset", u.username)
+                db.session.commit()
+                flash("Employee password reset successfully.")
+
+        return redirect(url_for("employees"))
+
     users = User.query.order_by(User.username).all()
+    selected_id = request.args.get("view", type=int)
+    selected_user = User.query.get(selected_id) if selected_id else None
+
     return page("""
-    <h2>Employees</h2><div class="card"><form method="post" class="grid">
-    <div>Username<input name="username" required></div><div>Temporary password / PIN<input name="password" type="password" required></div>
-    <div>Role<select name="role"><option>agent</option><option>manager</option><option>underwriter</option><option>finance</option></select></div>
-    <div style="align-self:end"><button>Create employee</button></div></form></div>
-    <div class="card"><table><tr><th>Username</th><th>Role</th><th>Active</th></tr>{% for u in users %}<tr><td>{{u.username}}</td><td>{{u.role}}</td><td>{{u.active}}</td></tr>{% endfor %}</table></div>
-    """, users=users)
+    <h2>Employee Management</h2>
+
+    <div class="card">
+    <h3>Create Employee</h3>
+    <form method="post" class="grid">
+    <input type="hidden" name="action" value="create">
+    <div>Username<input name="username" required></div>
+    <div>Temporary password / PIN<input name="password" type="password" required></div>
+    <div>Role
+    <select name="role">
+    <option value="agent">agent</option>
+    <option value="manager">manager</option>
+    <option value="underwriter">underwriter</option>
+    <option value="finance">finance</option>
+    </select>
+    </div>
+    <div style="align-self:end"><button>Create employee</button></div>
+    </form>
+    </div>
+
+    {% if selected_user %}
+    <div class="card">
+    <h3>Employee Details</h3>
+    <p><b>Username:</b> {{selected_user.username}}</p>
+    <p><b>Role:</b> {{selected_user.role}}</p>
+    <p><b>Status:</b> {{'Active' if selected_user.active else 'Deactivated'}}</p>
+    <a href="{{url_for('employees')}}">Close details</a>
+    </div>
+    {% endif %}
+
+    <div class="card">
+    <h3>Employee Accounts</h3>
+    <table>
+    <tr>
+    <th>Username</th>
+    <th>Role</th>
+    <th>Status</th>
+    <th>Management</th>
+    </tr>
+    {% for u in users %}
+    <tr>
+    <td>{{u.username}}</td>
+    <td>{{u.role}}</td>
+    <td>{{'Active' if u.active else 'Deactivated'}}</td>
+    <td>
+    <a href="{{url_for('employees', view=u.id)}}">View</a>
+
+    {% if u.role != 'admin' %}
+    <form method="post" style="margin-top:8px">
+    <input type="hidden" name="user_id" value="{{u.id}}">
+    <input type="hidden" name="action" value="toggle">
+    <button type="submit">
+    {{'Deactivate' if u.active else 'Activate'}}
+    </button>
+    </form>
+
+    <form method="post" style="margin-top:8px">
+    <input type="hidden" name="user_id" value="{{u.id}}">
+    <input type="hidden" name="action" value="reset">
+    <input name="new_password" type="password"
+    placeholder="New password / PIN" required>
+    <button type="submit">Reset PIN</button>
+    </form>
+    {% else %}
+    Protected account
+    {% endif %}
+    </td>
+    </tr>
+    {% endfor %}
+    </table>
+    </div>
+    """, users=users, selected_user=selected_user)
+
 
 # ----------------------------- SYSTEM ---------------------------------------
 
