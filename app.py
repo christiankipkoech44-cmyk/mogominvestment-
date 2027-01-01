@@ -607,15 +607,20 @@ def employees():
 
         if action == "create":
             username = request.form.get("username", "").strip()
-            password = request.form.get("password", "")
-            role = request.form.get("role", "agent")
+email = request.form.get("email", "").strip().lower()
+password = request.form.get("password", "")
+role = request.form.get("role", "agent")
 
             if not username or len(password) < 4 or role not in ["agent", "manager", "underwriter", "finance"]:
                 flash("Enter a username, password of at least 4 characters and a valid role.")
             elif User.query.filter_by(username=username).first():
-                flash("That username already exists.")
+    flash("That username already exists.")
+elif not email or "@" not in email:
+    flash("Enter a valid employee email address.")
+elif User.query.filter_by(email=email).first():
+    flash("That email address is already registered.")
             else:
-                u = User(username=username, role=role, active=True)
+                u = User(username=username, email=email, role=role, active=True)
                 u.set_password(password)
                 db.session.add(u)
                 audit("Employee created", username)
@@ -658,6 +663,7 @@ def employees():
     <form method="post" class="grid">
     <input type="hidden" name="action" value="create">
     <div>Username<input name="username" required></div>
+<div>Employee Email<input name="email" type="email" required></div>
     <div>Temporary password / PIN<input name="password" type="password" required></div>
     <div>Role
     <select name="role">
