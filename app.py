@@ -605,7 +605,7 @@ def employees():
         user_id = request.form.get("user_id", type=int)
         u = User.query.get(user_id) if user_id else None
 
-                if action == "create":
+if action == "create":
             username = request.form.get("username", "").strip()
             email = request.form.get("email", "").strip().lower()
             password = request.form.get("password", "")
