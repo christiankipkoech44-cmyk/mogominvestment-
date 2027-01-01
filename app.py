@@ -178,7 +178,13 @@ def bootstrap_database():
     db.create_all()
     inspector = inspect(db.engine)
     additions = {
-        "customer": {
+    "user": {
+        "email": "VARCHAR(254)",
+        "otp_hash": "VARCHAR(255)",
+        "otp_expires_at": "TIMESTAMP",
+        "created_at": "TIMESTAMP"
+    },
+    "customer": {
             "alternate_phone": "VARCHAR(30)", "national_id": "VARCHAR(40)",
             "location": "VARCHAR(160)", "business_type": "VARCHAR(120)",
             "address": "VARCHAR(255)", "created_at": "TIMESTAMP"
