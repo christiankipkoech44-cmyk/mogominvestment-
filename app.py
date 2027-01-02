@@ -615,7 +615,7 @@ if action == "create":
                 flash("Enter a username, password of at least 4 characters and a valid role.")
             elif not email or "@" not in email:
                 flash("Enter a valid employee email address.")
-            elif User.query.filter_by(username=username).first():
+            if User.query.filter_by(username=username).first():
                 flash("That username already exists.")
             elif User.query.filter_by(email=email).first():
                 flash("That email address is already registered.")
