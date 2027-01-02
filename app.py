@@ -472,117 +472,379 @@ def prospect_detail(prospect_id):
 
 # ----------------------------- LOANS ----------------------------------------
 
+
 @app.route("/loans", methods=["GET", "POST"])
 @login_required
 def loans():
+    role = current_role()
+
     if request.method == "POST":
+        if role not in ["admin", "loan_officer"]:
+            abort(403)
+
         customer_id = request.form.get("customer_id", type=int)
         customer = db.session.get(Customer, customer_id) if customer_id else None
         principal = money(request.form.get("principal"))
         kind = request.form.get("loan_type")
         weeks = request.form.get("term_weeks", type=int)
         rate = Decimal("22.00") if weeks == 4 else Decimal("26.00") if weeks == 8 else None
-        if not customer or principal < 5000 or principal > 150000 or weeks not in [4,8] or not rate:
+
+        if not customer or principal < 5000 or principal > 150000 or weeks not in [4, 8] or not rate:
             flash("Select a customer, enter KES 5,000–150,000 and choose a valid 4- or 8-week term.")
-        elif kind not in ["Maziwa loan","Service loan","Shops loan"]:
+        elif kind not in ["Maziwa loan", "Service loan", "Shops loan"]:
             flash("Select a valid loan product.")
         elif kind == "Shops loan" and weeks != 8:
             flash("Shops loan is an 8-week product.")
-        elif kind in ["Maziwa loan","Service loan"] and weeks != 4:
+        elif kind in ["Maziwa loan", "Service loan"] and weeks != 4:
             flash("Maziwa and Service loans are 4-week products.")
         else:
             due = date.today() + timedelta(weeks=weeks)
-            loan = Loan(customer_id=customer.id, loan_type=kind, principal=principal,
-                        interest_rate=rate, term_weeks=weeks,
-                        purpose=request.form.get("purpose","").strip(),
-                        status="Pending", approval_stage=0, due_date=due)
-            db.session.add(loan); audit("Loan application created", customer.phone); db.session.commit()
-            flash("Loan application submitted for approval.")
+
+            loan = Loan(
+                customer_id=customer.id,
+                loan_type=kind,
+                principal=principal,
+                interest_rate=rate,
+                term_weeks=weeks,
+                purpose=request.form.get("purpose", "").strip(),
+                status="First Approval Pending",
+                approval_stage=0,
+                due_date=due
+            )
+
+            db.session.add(loan)
+            audit("Loan application submitted", customer.phone)
+            db.session.commit()
+
+            flash("Loan application submitted. It is now awaiting Branch Manager approval.")
             return redirect(url_for("loans"))
+
     rows = Loan.query.order_by(Loan.applied_at.desc()).all()
     customers_list = Customer.query.order_by(Customer.name).all()
+
+    latest_feedback = {}
+    for l in rows:
+        approval = LoanApproval.query.filter_by(
+            loan_id=l.id
+        ).order_by(LoanApproval.decided_at.desc(), LoanApproval.id.desc()).first()
+
+        latest_feedback[l.id] = (
+            f"{approval.approver_name}: {approval.decision} - {approval.feedback or 'No comment'}"
+            if approval else "Awaiting first approval"
+        )
+
     return page("""
-    <h2>Loan management</h2><div class="card"><h3>New loan application</h3><form method="post" class="grid">
-    <div>Customer<select name="customer_id" required><option value="">Choose customer</option>{% for c in customers_list %}<option value="{{c.id}}">{{c.name}} - {{c.phone}}</option>{% endfor %}</select></div>
-    <div>Loan product<select name="loan_type"><option>Maziwa loan</option><option>Service loan</option><option>Shops loan</option></select></div>
-    <div>Amount (KES)<input name="principal" type="number" min="5000" max="150000" required></div>
-    <div>Term<select name="term_weeks"><option value="4">4 weeks - 22%</option><option value="8">8 weeks - 26%</option></select></div>
-    <div>Purpose<input name="purpose"></div><div style="align-self:end"><button>Submit application</button></div></form></div>
-    <div class="card"><h3>Loan register</h3><table><tr><th>ID</th><th>Customer</th><th>Product</th><th>Principal</th><th>Rate</th><th>Status</th><th>Balance</th><th>Action</th></tr>
-    {% for l in rows %}<tr><td>{{l.id}}</td><td>{{customer_names.get(l.customer_id,'-')}}</td><td>{{l.loan_type}}</td><td>{{l.principal}}</td><td>{{l.interest_rate}}%</td><td>{{l.status}}</td><td>{{balances[l.id]}}</td>
-    <td><a href="{{url_for('loan_detail', loan_id=l.id)}}">Open</a></td></tr>{% endfor %}</table></div>
-    """, rows=rows, customers_list=customers_list,
-       customer_names={c.id:c.name for c in customers_list},
-       balances={l.id:float(loan_balance(l)) for l in rows})
+    <h2>All Loan Requests</h2>
+
+    {% if session.get('role') in ['admin', 'loan_officer'] %}
+    <div class="card">
+        <h3>New loan application</h3>
+        <form method="post" class="grid">
+            <div>Customer
+                <select name="customer_id" required>
+                    <option value="">Choose customer</option>
+                    {% for c in customers_list %}
+                    <option value="{{c.id}}">{{c.name}} - {{c.phone}}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div>Loan product
+                <select name="loan_type">
+                    <option>Maziwa loan</option>
+                    <option>Service loan</option>
+                    <option>Shops loan</option>
+                </select>
+            </div>
+            <div>Amount (KES)
+                <input name="principal" type="number" min="5000" max="150000" required>
+            </div>
+            <div>Term
+                <select name="term_weeks">
+                    <option value="4">4 weeks - 22%</option>
+                    <option value="8">8 weeks - 26%</option>
+                </select>
+            </div>
+            <div>Purpose
+                <input name="purpose">
+            </div>
+            <div style="align-self:end">
+                <button>Submit application</button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <div class="card">
+        <h3>All Loan Requests</h3>
+        <table>
+            <tr>
+                <th>ID</th>
+                <th>Customer</th>
+                <th>Product</th>
+                <th>Principal</th>
+                <th>Status / Stage</th>
+                <th>Latest approval feedback</th>
+                <th>Balance</th>
+                <th>Action</th>
+            </tr>
+            {% for l in rows %}
+            <tr>
+                <td>{{l.id}}</td>
+                <td>{{customer_names.get(l.customer_id, '-')}}</td>
+                <td>{{l.loan_type}}</td>
+                <td>{{l.principal}}</td>
+                <td>{{l.status}}</td>
+                <td>{{latest_feedback.get(l.id, '-')}}</td>
+                <td>{{balances[l.id]}}</td>
+                <td><a href="{{url_for('loan_detail', loan_id=l.id)}}">Open</a></td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    """,
+    rows=rows,
+    customers_list=customers_list,
+    customer_names={c.id: c.name for c in customers_list},
+    balances={l.id: float(loan_balance(l)) for l in rows},
+    latest_feedback=latest_feedback)
+
 
 @app.route("/loans/<int:loan_id>", methods=["GET", "POST"])
 @login_required
 def loan_detail(loan_id):
     loan = Loan.query.get_or_404(loan_id)
+    role = current_role()
+
+    approval_roles = {
+        0: "branch_manager",
+        1: "second_approver",
+        2: "final_approver"
+    }
+
+    approval_statuses = {
+        0: "First Approval Pending",
+        1: "Second Approval Pending",
+        2: "Final Approval Pending"
+    }
+
     if request.method == "POST":
         action = request.form.get("action")
-        role = current_role()
-        if action == "approve":
-            if role not in ["admin","manager","underwriter"]:
+
+        if action in ["approve", "reject"]:
+            stage = loan.approval_stage
+            required_role = approval_roles.get(stage)
+
+            if role != "admin" and role != required_role:
                 abort(403)
-            if loan.status != "Pending":
-                flash("Only pending applications can be approved.")
-            elif loan.approval_stage == 0:
-                loan.approval_stage = 1
-                loan.status = "Under Review"
-                audit("Loan first approval", str(loan.id))
+
+            if loan.status != approval_statuses.get(stage):
+                flash("This loan is not awaiting approval at this stage.")
+                return redirect(url_for("loan_detail", loan_id=loan.id))
+
+            actor = User.query.filter_by(
+                username=session.get("username", "")
+            ).first()
+
+            approver_name = actor.username if actor else (
+                "Administrator" if role == "admin" else role.replace("_", " ").title()
+            )
+
+            decision = "Approved" if action == "approve" else "Rejected"
+            feedback = request.form.get("feedback", "").strip()
+
+            approval = LoanApproval(
+                loan_id=loan.id,
+                stage=stage + 1,
+                approver_role=role,
+                approver_name=approver_name,
+                decision=decision,
+                feedback=feedback
+            )
+
+            db.session.add(approval)
+
+            if action == "reject":
+                loan.status = "Rejected"
+                audit("Loan application rejected", str(loan.id))
+                db.session.commit()
+                flash("Loan rejected. It will not proceed to another approval stage.")
+
             else:
-                loan.approval_stage = 2
-                loan.status = "Approved"
-                loan.approved_by = None
-                audit("Loan final approval", str(loan.id))
-            db.session.commit()
-            flash("Approval stage updated.")
+                loan.approval_stage = stage + 1
+
+                if stage == 0:
+                    loan.status = "Second Approval Pending"
+                elif stage == 1:
+                    loan.status = "Final Approval Pending"
+                elif stage == 2:
+                    loan.status = "Approved - Awaiting Disbursement"
+                    loan.approved_by = actor.id if actor else None
+
+                audit("Loan approval recorded", str(loan.id))
+                db.session.commit()
+                flash("Approval recorded. The loan has moved to the next stage.")
+
         elif action == "disburse":
-            if role not in ["admin","manager","finance"]:
+            if role not in ["admin", "finance"]:
                 abort(403)
-            if loan.status != "Approved":
-                flash("Loan must receive both approval stages before disbursement.")
+
+            if loan.status != "Approved - Awaiting Disbursement":
+                flash("The loan must pass all three approval stages before disbursement.")
             else:
                 loan.status = "Disbursed"
                 loan.disbursed_at = datetime.utcnow()
-                audit("Loan disbursed", str(loan.id)); db.session.commit()
-                flash("Loan marked as disbursed.")
+                audit("Loan disbursed", str(loan.id))
+                db.session.commit()
+                flash("Loan successfully marked as disbursed.")
+
         elif action == "payment":
-            if role not in ["admin","manager","finance","agent"]:
+            if role not in ["admin", "finance", "loan_officer"]:
                 abort(403)
+
             amount = money(request.form.get("amount"))
-            if loan.status not in ["Disbursed","Active"] or amount <= 0 or amount > loan_balance(loan):
+
+            if loan.status not in ["Disbursed", "Active"] or amount <= 0 or amount > loan_balance(loan):
                 flash("Payment must be positive and cannot exceed the outstanding balance.")
             else:
-                db.session.add(Payment(loan_id=loan.id, amount=amount,
-                    method=request.form.get("method","Cash"),
-                    reference=request.form.get("reference","").strip()))
+                db.session.add(Payment(
+                    loan_id=loan.id,
+                    amount=amount,
+                    method=request.form.get("method", "Cash"),
+                    reference=request.form.get("reference", "").strip()
+                ))
+
                 db.session.flush()
+
                 if loan_balance(loan) - amount <= 0:
                     loan.status = "Completed"
-                audit("Loan payment received", str(loan.id)); db.session.commit()
+
+                audit("Loan payment received", str(loan.id))
+                db.session.commit()
                 flash("Payment recorded.")
+
         return redirect(url_for("loan_detail", loan_id=loan.id))
+
     customer = db.session.get(Customer, loan.customer_id)
-    payments = Payment.query.filter_by(loan_id=loan.id, status="Completed").order_by(Payment.created_at.desc()).all()
+
+    payments = Payment.query.filter_by(
+        loan_id=loan.id,
+        status="Completed"
+    ).order_by(Payment.created_at.desc()).all()
+
+    approval_history = LoanApproval.query.filter_by(
+        loan_id=loan.id
+    ).order_by(LoanApproval.stage.asc()).all()
+
+    expected_role = approval_roles.get(loan.approval_stage)
+
     return page("""
-    <h2>Loan #{{loan.id}}</h2><div class="card"><p>Customer: {{customer.name if customer else '-'}}</p>
-    <p>Product: {{loan.loan_type}} | Principal: KES {{loan.principal}} | Interest: {{loan.interest_rate}}%</p>
-    <p>Term: {{loan.term_weeks}} weeks | Total due: KES {{total}} | Paid: KES {{paid}} | Balance: KES {{balance}}</p>
-    <p>Status: <b>{{loan.status}}</b> | Approval stage: {{loan.approval_stage}}/2 | Due: {{loan.due_date}}</p>
-    {% if loan.status in ['Pending','Under Review'] and session.get('role') in ['admin','manager','underwriter'] %}
-    <form method="post"><input type="hidden" name="action" value="approve"><button>Approve next stage</button></form>{% endif %}
-    {% if loan.status=='Approved' and session.get('role') in ['admin','manager','finance'] %}
-    <form method="post"><input type="hidden" name="action" value="disburse"><button>Confirm disbursement</button></form>{% endif %}
-    </div>{% if loan.status in ['Disbursed','Active'] %}<div class="card"><h3>Record repayment</h3><form method="post" class="grid">
-    <input type="hidden" name="action" value="payment"><div>Amount<input name="amount" type="number" min="1" step="0.01" required></div>
-    <div>Method<select name="method"><option>M-Pesa</option><option>Cash</option><option>Bank</option></select></div>
-    <div>Reference<input name="reference"></div><div style="align-self:end"><button>Save payment</button></div></form></div>{% endif %}
-    <div class="card"><h3>Repayment history</h3><table><tr><th>Date</th><th>Amount</th><th>Method</th><th>Reference</th></tr>
-    {% for p in payments %}<tr><td>{{p.created_at.strftime('%Y-%m-%d')}}</td><td>{{p.amount}}</td><td>{{p.method}}</td><td>{{p.reference or '-'}}</td></tr>{% endfor %}</table></div>
-    """, loan=loan, customer=customer, total=loan_total(loan),
-       paid=paid_total(loan.id), balance=loan_balance(loan), payments=payments)
+    <h2>Loan #{{loan.id}}</h2>
+
+    <div class="card">
+        <p>Customer: {{customer.name if customer else '-'}}</p>
+        <p>Product: {{loan.loan_type}} | Principal: KES {{loan.principal}} | Interest: {{loan.interest_rate}}%</p>
+        <p>Term: {{loan.term_weeks}} weeks | Total due: KES {{total}} | Paid: KES {{paid}} | Balance: KES {{balance}}</p>
+        <p>Status: <b>{{loan.status}}</b></p>
+        <p>Approval progress: {{loan.approval_stage}}/3</p>
+        <p>Due: {{loan.due_date}}</p>
+
+        {% if loan.status in ['First Approval Pending', 'Second Approval Pending', 'Final Approval Pending'] and (session.get('role') == 'admin' or session.get('role') == expected_role) %}
+        <form method="post">
+            <h3>Approval feedback</h3>
+            <textarea name="feedback" placeholder="Enter approval or rejection comments"></textarea>
+            <button name="action" value="approve">Approve this stage</button>
+            <button name="action" value="reject" onclick="return confirm('Are you sure you want to reject this loan?')">Reject loan</button>
+        </form>
+        {% endif %}
+
+        {% if loan.status == 'Approved - Awaiting Disbursement' and session.get('role') in ['admin', 'finance'] %}
+        <form method="post">
+            <input type="hidden" name="action" value="disburse">
+            <button>Confirm disbursement</button>
+        </form>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <h3>Approval history</h3>
+        <table>
+            <tr>
+                <th>Stage</th>
+                <th>Approver</th>
+                <th>Role</th>
+                <th>Decision</th>
+                <th>Feedback</th>
+                <th>Date and time</th>
+            </tr>
+            {% for a in approval_history %}
+            <tr>
+                <td>{{a.stage}}</td>
+                <td>{{a.approver_name}}</td>
+                <td>{{a.approver_role.replace('_', ' ').title()}}</td>
+                <td>{{a.decision}}</td>
+                <td>{{a.feedback or '-'}}</td>
+                <td>{{a.decided_at}}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6">No approval activity recorded yet.</td></tr>
+            {% endfor %}
+        </table>
+    </div>
+
+    {% if loan.status in ['Disbursed', 'Active'] %}
+    <div class="card">
+        <h3>Record repayment</h3>
+        <form method="post" class="grid">
+            <input type="hidden" name="action" value="payment">
+            <div>Amount
+                <input name="amount" type="number" min="1" step="0.01" required>
+            </div>
+            <div>Method
+                <select name="method">
+                    <option>M-Pesa</option>
+                    <option>Cash</option>
+                    <option>Bank</option>
+                </select>
+            </div>
+            <div>Reference
+                <input name="reference">
+            </div>
+            <div style="align-self:end">
+                <button>Save payment</button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <div class="card">
+        <h3>Repayment history</h3>
+        <table>
+            <tr>
+                <th>Date</th>
+                <th>Amount</th>
+                <th>Method</th>
+                <th>Reference</th>
+            </tr>
+            {% for p in payments %}
+            <tr>
+                <td>{{p.created_at.strftime('%Y-%m-%d')}}</td>
+                <td>{{p.amount}}</td>
+                <td>{{p.method}}</td>
+                <td>{{p.reference or '-'}}</td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    """,
+    loan=loan,
+    customer=customer,
+    total=loan_total(loan),
+    paid=paid_total(loan.id),
+    balance=loan_balance(loan),
+    payments=payments,
+    approval_history=approval_history,
+    expected_role=expected_role)
+
 
 # ----------------------------- COMMUNICATIONS -------------------------------
 
