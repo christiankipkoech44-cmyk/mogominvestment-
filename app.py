@@ -606,27 +606,30 @@ def employees():
         u = User.query.get(user_id) if user_id else None
 
 if action == "create":
-            username = request.form.get("username", "").strip()
-            email = request.form.get("email", "").strip().lower()
-            password = request.form.get("password", "")
-            role = request.form.get("role", "agent")
+    username = request.form.get("username", "").strip()
+    email = request.form.get("email", "").strip().lower()
+    password = request.form.get("password", "")
+    role = request.form.get("role", "agent")
 
-            if not username or len(password) < 4 or role not in ["agent", "manager", "underwriter", "finance"]:
-                flash("Enter a username, password of at least 4 characters and a valid role.")
-            elif not email or "@" not in email:
-                flash("Enter a valid employee email address.")
-            if User.query.filter_by(username=username).first():
-                flash("That username already exists.")
-            elif User.query.filter_by(email=email).first():
-                flash("That email address is already registered.")
-            else:
-                u = User(username=username, email=email, role=role, active=True)
-                u.set_password(password)
-                db.session.add(u)
-                audit("Employee created", username)
-                db.session.commit()
-                flash("Employee account created successfully.")
-                flash("Enter a username, password of at least 4 characters and a valid role.")
+    if not username or len(password) < 4 or role not in ["agent", "manager", "underwriter", "finance"]:
+        flash("Enter a username, password of at least 4 characters and a valid role.")
+
+    elif not email or "@" not in email:
+        flash("Enter a valid employee email address.")
+
+    elif User.query.filter_by(username=username).first():
+        flash("That username already exists.")
+
+    elif User.query.filter_by(email=email).first():
+        flash("That email address is already registered.")
+
+    else:
+        u = User(username=username, email=email, role=role, active=True)
+        u.set_password(password)
+        db.session.add(u)
+        audit("Employee created", username)
+        db.session.commit()
+        flash("Employee account created successfully.")
             elif User.query.filter_by(username=username).first():
     flash("That username already exists.")
 elif not email or "@" not in email:
