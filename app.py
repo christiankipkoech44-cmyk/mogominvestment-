@@ -873,13 +873,11 @@ def employees():
             password = request.form.get("password", "")
             role = request.form.get("role", "agent")
 
-            valid_roles = [
-    "loan_officer",
-    "branch_manager",
-    "second_approver",
-    "final_approver",
-    "finance"
-]
+            <option value="loan_officer">Loan Officer</option>
+<option value="branch_manager">Branch Manager</option>
+<option value="second_approver">Second Approver</option>
+<option value="final_approver">Final Approver</option>
+<option value="finance">Finance</option>
 
             if not username or len(password) < 4:
                 flash("Enter a username and password of at least 4 characters.")
