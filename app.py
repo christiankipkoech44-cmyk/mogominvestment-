@@ -873,13 +873,13 @@ def employees():
             password = request.form.get("password", "")
             role = request.form.get("role", "loan_officer")
 
-valid_roles = [
-    "loan_officer",
-    "branch_manager",
-    "second_approver",
-    "final_approver",
-    "finance"
-]
+            valid_roles = [
+                "loan_officer",
+                "branch_manager",
+                "second_approver",
+                "final_approver",
+                "finance"
+            ]
 
             
 
