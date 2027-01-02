@@ -611,11 +611,22 @@ def employees():
             password = request.form.get("password", "")
             role = request.form.get("role", "agent")
 
-            if not username or len(password) < 4 or role not in ["agent", "manager", "underwriter", "finance"]:
-                flash("Enter a username, password of at least 4 characters and a valid role.")
+            valid_roles = [
+                "agent",
+                "manager",
+                "underwriter",
+                "senior_approver",
+                "finance"
+            ]
+
+            if not username or len(password) < 4:
+                flash("Enter a username and password of at least 4 characters.")
 
             elif not email or "@" not in email:
                 flash("Enter a valid employee email address.")
+
+            elif role not in valid_roles:
+                flash("Invalid employee role.")
 
             elif User.query.filter_by(username=username).first():
                 flash("That username already exists.")
@@ -624,7 +635,12 @@ def employees():
                 flash("That email address is already registered.")
 
             else:
-                u = User(username=username, email=email, role=role, active=True)
+                u = User(
+                    username=username,
+                    email=email,
+                    role=role,
+                    active=True
+                )
                 u.set_password(password)
                 db.session.add(u)
                 audit("Employee created", username)
@@ -653,6 +669,20 @@ def employees():
                 db.session.commit()
                 flash("Employee password reset successfully.")
 
+        elif action == "delete":
+            username = u.username
+            audit("Employee account deleted", username)
+            try:
+                db.session.delete(u)
+                db.session.commit()
+                flash("Employee account permanently deleted.")
+            except Exception:
+                db.session.rollback()
+                flash(
+                    "Deletion failed. This employee may have linked "
+                    "records that must be preserved."
+                )
+
         return redirect(url_for("employees"))
 
     users = User.query.order_by(User.username).all()
@@ -666,18 +696,36 @@ def employees():
     <h3>Create Employee</h3>
     <form method="post" class="grid">
     <input type="hidden" name="action" value="create">
-    <div>Username<input name="username" required></div>
-<div>Employee Email<input name="email" type="email" required></div>
-    <div>Temporary password / PIN<input name="password" type="password" required></div>
-    <div>Role
+
+    <div>
+    Username
+    <input name="username" required>
+    </div>
+
+    <div>
+    Employee Email
+    <input name="email" type="email" required>
+    </div>
+
+    <div>
+    Temporary password / PIN
+    <input name="password" type="password" required>
+    </div>
+
+    <div>
+    Role
     <select name="role">
-    <option value="agent">agent</option>
-    <option value="manager">manager</option>
-    <option value="underwriter">underwriter</option>
-    <option value="finance">finance</option>
+    <option value="agent">Agent</option>
+    <option value="manager">Manager</option>
+    <option value="underwriter">Underwriter</option>
+    <option value="senior_approver">Senior Approver</option>
+    <option value="finance">Finance Officer</option>
     </select>
     </div>
-    <div style="align-self:end"><button>Create employee</button></div>
+
+    <div style="align-self:end">
+    <button type="submit">Create employee</button>
+    </div>
     </form>
     </div>
 
@@ -685,14 +733,18 @@ def employees():
     <div class="card">
     <h3>Employee Details</h3>
     <p><b>Username:</b> {{selected_user.username}}</p>
+    <p><b>Email:</b> {{selected_user.email}}</p>
     <p><b>Role:</b> {{selected_user.role}}</p>
-    <p><b>Status:</b> {{'Active' if selected_user.active else 'Deactivated'}}</p>
+    <p><b>Status:</b>
+    {{'Active' if selected_user.active else 'Deactivated'}}
+    </p>
     <a href="{{url_for('employees')}}">Close details</a>
     </div>
     {% endif %}
 
     <div class="card">
     <h3>Employee Accounts</h3>
+
     <table>
     <tr>
     <th>Username</th>
@@ -700,15 +752,18 @@ def employees():
     <th>Status</th>
     <th>Management</th>
     </tr>
+
     {% for u in users %}
     <tr>
     <td>{{u.username}}</td>
     <td>{{u.role}}</td>
     <td>{{'Active' if u.active else 'Deactivated'}}</td>
+
     <td>
     <a href="{{url_for('employees', view=u.id)}}">View</a>
 
     {% if u.role != 'admin' %}
+
     <form method="post" style="margin-top:8px">
     <input type="hidden" name="user_id" value="{{u.id}}">
     <input type="hidden" name="action" value="toggle">
@@ -724,15 +779,30 @@ def employees():
     placeholder="New password / PIN" required>
     <button type="submit">Reset PIN</button>
     </form>
+
+    <form method="post" style="margin-top:8px"
+    onsubmit="return confirm('Permanently delete this employee account?');">
+    <input type="hidden" name="user_id" value="{{u.id}}">
+    <input type="hidden" name="action" value="delete">
+    <button type="submit"
+    style="background:#b91c1c;color:white">
+    Delete Employee
+    </button>
+    </form>
+
     {% else %}
-    Protected account
+    Protected Admin Account
     {% endif %}
+
     </td>
     </tr>
     {% endfor %}
     </table>
     </div>
     """, users=users, selected_user=selected_user)
+
+
+
 
 
 # ----------------------------- SYSTEM ---------------------------------------
